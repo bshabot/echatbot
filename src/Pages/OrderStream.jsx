@@ -585,6 +585,8 @@ export default function OrderStream() {
     }
   }
 
+  const stalledPkgs = ups ? rows.filter((r) => DONE_STATUSES.includes(r.status) && r.tracking && stallOf(r)).sort((x, y) => stallOf(y) - stallOf(x)) : [];
+
   return (
     <div className="p-4 space-y-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -595,6 +597,15 @@ export default function OrderStream() {
         {bridge.needs_login && (
           <span className="rounded border border-red-300 bg-red-50 px-2 py-0.5 text-xs text-red-700">
             OrderStream login needed. {bridge.message}
+          </span>
+        )}
+        {ups && (
+          <span
+            title={stalledPkgs.length ? stalledPkgs.slice(0, 15).map((r) => `PO ${r.po_number}: ${stallOf(r)}d, ${upsFor(r)?.last_event || upsFor(r)?.status || "no scan"}`).join("\n") : "UPS checks every 4 hours"}
+            className={`inline-flex items-center gap-2 rounded border px-2 py-0.5 text-xs ${stalledPkgs.length ? "border-red-300 bg-red-50 text-red-800" : "border-green-300 bg-green-50 text-green-800"}`}
+          >
+            {stalledPkgs.length ? `UPS: ${stalledPkgs.length} with no movement in ${STALL_BIZ_DAYS}+ business days` : "UPS: all moving or delivered"}
+            <button onClick={refreshUps} disabled={upsBusy} className="rounded border bg-white px-1.5 py-0.5 text-gray-700 hover:bg-gray-50 disabled:opacity-50">{upsBusy ? "Checking..." : "Refresh"}</button>
           </span>
         )}
         <button
@@ -683,26 +694,6 @@ export default function OrderStream() {
         <div className="text-xs text-gray-500">With Automation on, these are shipped and invoiced on OrderStream for you. Void cancels the UPS label.</div>
       )}
       {err && <div className="rounded border border-red-300 bg-red-50 p-2 text-sm text-red-700">{err}</div>}
-
-      {tab === "shipped" && ups && (() => {
-        const stalled = rows.filter((r) => ["shipped", "invoiced", "stock_updated", "done"].includes(r.status) && r.tracking && stallOf(r))
-          .sort((x, y) => stallOf(y) - stallOf(x));
-        return (
-          <div className={`rounded border p-2 text-sm ${stalled.length ? "border-red-300 bg-red-50 text-red-800" : "border-green-300 bg-green-50 text-green-800"}`}>
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="font-medium">{stalled.length ? `${stalled.length} package${stalled.length === 1 ? "" : "s"} with no UPS movement in ${STALL_BIZ_DAYS}+ business days` : "All UPS packages are moving or delivered"}</span>
-              <button onClick={refreshUps} disabled={upsBusy} className="rounded border bg-white px-2 py-0.5 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50">{upsBusy ? "Checking..." : "Refresh UPS now"}</button>
-              <span className="text-xs opacity-70">Auto-checks every 4 hours</span>
-            </div>
-            {!!stalled.length && (
-              <div className="mt-1 text-xs">
-                {stalled.slice(0, 15).map((r) => `PO ${r.po_number} (${stallOf(r)}d, ${upsFor(r)?.last_event || upsFor(r)?.status || "no scan"})`).join(" · ")}
-                {stalled.length > 15 ? ` · +${stalled.length - 15} more` : ""}
-              </div>
-            )}
-          </div>
-        );
-      })()}
 
       {tab === "shipped" && !!shippedDays.length && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
