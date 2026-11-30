@@ -341,6 +341,29 @@ async function findSlipPages(supabase, pos, limit = 6) {
   return { found, missing: [...want].filter((po) => !found.has(po)) };
 }
 
+// Slip pages are rendered to images (200 dpi JPEG) instead of copied with pdf-lib: copying a page out of
+// Signet's packing-slip file drags the whole file along each time, and a 48-order day hit 5.5 GB.
+async function slipPageJpeg(bytes, pageIndex, cache) {
+  const key = bytes;
+  if (!cache.has(key)) {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    cache.set(key, await pdfjs.getDocument({ data: bytes.slice() }).promise);
+  }
+  const page = await cache.get(key).getPage(pageIndex + 1);
+  const base = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: 200 / 72 });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(vp.width);
+  canvas.height = Math.ceil(vp.height);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  const jpg = b64ToBytes(canvas.toDataURL("image/jpeg", 0.9).split(",")[1]);
+  canvas.width = canvas.height = 0;
+  return { jpg, w: base.width, h: base.height };
+}
+
 export async function packetPdf(supabase, boxes, filename = "Zales dropship print packet.pdf") {
   const { doc, boxes: used } = await buildPackSheet(boxes);
   const { PDFDocument } = await import("pdf-lib");
@@ -348,18 +371,19 @@ export async function packetPdf(supabase, boxes, filename = "Zales dropship prin
   const sheet = await PDFDocument.load(doc.output("arraybuffer"));
   const allPos = [...new Set(used.flatMap((b) => b.pos.map(String)))];
   const { found, missing } = await findSlipPages(supabase, allPos);
-  const cache = new Map();
+  const sheetPages = await out.copyPages(sheet, used.map((_, n) => n));
+  const pdfCache = new Map();
   for (let n = 0; n < used.length; n++) {
-    const [pg] = await out.copyPages(sheet, [n]);
-    out.addPage(pg);
+    out.addPage(sheetPages[n]);
     for (const po of used[n].pos.map(String)) {
       const hit = found.get(po);
       if (!hit) continue;
-      if (!cache.has(hit.fileId)) cache.set(hit.fileId, await PDFDocument.load(hit.bytes));
-      const [slip] = await out.copyPages(cache.get(hit.fileId), [hit.pageIndex]);
-      out.addPage(slip);
+      const { jpg, w, h } = await slipPageJpeg(hit.bytes, hit.pageIndex, pdfCache);
+      const img = await out.embedJpg(jpg);
+      out.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
     }
   }
+  for (const d of pdfCache.values()) d.destroy?.();
   const blob = new Blob([await out.save()], { type: "application/pdf" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
