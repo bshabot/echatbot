@@ -37,6 +37,13 @@ export async function shipOrder(client, job, { dry }) {
   }
   const method = SHIP_CODE[job.ship_method] ?? (Object.values(SHIP_CODE).includes(job.ship_method) ? job.ship_method : null);
   if (!job.tracking || !method) throw new Error('missing tracking or unknown ship_method ' + job.ship_method);
+  // Last safeguard before telling Signet it shipped: the label we printed must match the method the order requested.
+  const reqRaw = String(job.detail?.requested_method || '').trim();
+  const reqCode = { 'ups ground': '03', 'ups next day air saver': '13', 'ups next day air': '01' }[reqRaw.replace(/,\s*signature required$/i, '').trim().toLowerCase()];
+  if (!reqCode) throw new Error(`ship check: requested method "${reqRaw || 'none recorded'}" is not one we can verify. Check the order on OrderStream.`);
+  const tracked = /^1Z/i.test(job.tracking) ? job.tracking.slice(8, 10) : null;
+  if (tracked !== reqCode) throw new Error(`ship check: order asked for "${reqRaw}" (service ${reqCode}) but label ${job.tracking} is service ${tracked ?? 'unknown'}. Void it and make a new label.`);
+  if (SHIP_CODE[reqCode] !== method) throw new Error(`ship check: ship method ${job.ship_method} does not match requested "${reqRaw}".`);
   const o = `order(${job.order_id})`;
   set(out, `${o}.shipmentdate`, today());
   set(out, `${o}.box(1).trackingnumber`, job.tracking);

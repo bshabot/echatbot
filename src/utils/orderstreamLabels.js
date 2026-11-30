@@ -189,6 +189,8 @@ export async function createOrderLabels(supabase, plan, { test = true, service =
       customerShipTo: box.shipTo,
     });
     const pkg = res.packages[0];
+    if (res.service && res.service !== (box.service || service)) throw new Error(`UPS returned service ${res.service}, order asked for ${box.service || service}. Void tracking ${pkg.tracking} before retrying.`);
+    if (!test && !!res.signature !== !!box.signature) throw new Error(`Signature setting on the label does not match the order (tracking ${pkg.tracking}). Void it before retrying.`);
     boxes.push({ ...box, tracking: pkg.tracking, labelB64: pkg.labelB64, shipmentId: res.shipmentId });
     if (!test) {
       for (const j of box.jobs) {
