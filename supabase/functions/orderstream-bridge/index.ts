@@ -43,17 +43,18 @@ async function withClient<T>(fn: (c: ReturnType<typeof makeClient>) => Promise<T
   }
   const email = Deno.env.get("ORDERSTREAM_EMAIL"), pw = Deno.env.get("ORDERSTREAM_PASSWORD");
   if (!email || !pw) throw new Error("NEEDS_LOGIN: session expired and ORDERSTREAM_EMAIL / ORDERSTREAM_PASSWORD secrets are not set");
-  let trace: string[] = [];
+  let r;
   try {
-    const r = await httpLogin(email, pw);
-    jar = r.jar; trace = r.trace;
-    const c = makeClient(jar);
-    const out = await fn(c); await saveJar(jar, "logged in " + new Date().toISOString()); return out;
+    r = await httpLogin(email, pw);
   } catch (e) {
-    const tr = (e as any).trace ?? trace;
+    const tr = (e as any).trace ?? [];
     const t = tr?.length ? " | steps: " + tr.join("; ") : "";
     throw new Error("NEEDS_LOGIN: automatic login failed: " + (e as Error).message + t);
   }
+  // Login worked. Anything that fails from here is a real task error, not a login problem.
+  jar = r.jar;
+  const c = makeClient(jar);
+  const out = await fn(c); await saveJar(jar, "logged in " + new Date().toISOString()); return out;
 }
 
 async function doIntake(c: ReturnType<typeof makeClient>) {

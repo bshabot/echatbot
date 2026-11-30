@@ -313,13 +313,20 @@ async function buildPackSheet(boxes) {
 // The packing slips come from the files the OrderStream bridge downloaded (table dropship_files).
 const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
+async function loadSlipFile(supabase, fileId, PDFDocument) {
+  const { data, error } = await supabase.from("dropship_files").select("pdf_b64").eq("file_id", fileId).single();
+  if (error) throw new Error("packing slips: " + error.message);
+  return PDFDocument.load(b64ToBytes(data.pdf_b64));
+}
+
 // Finds which stored packing-slip file + page holds each PO. Returns { found: Map(po -> {fileId, bytes, pageIndex}), missing: [po] }.
 async function findSlipPages(supabase, pos, limit = 6) {
   const want = new Set(pos.map(String));
   const found = new Map();
+  // List ids only (the PDFs are large base64 strings); load them one at a time so only one is in memory.
   const { data: files, error } = await supabase
     .from("dropship_files")
-    .select("file_id, pdf_b64")
+    .select("file_id")
     .not("pdf_b64", "is", null)
     .order("fetched_at", { ascending: false })
     .limit(limit);
@@ -330,12 +337,19 @@ async function findSlipPages(supabase, pos, limit = 6) {
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
     for (const f of files) {
       if (![...want].some((po) => !found.has(po))) break;
-      const bytes = b64ToBytes(f.pdf_b64);
-      const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+      const { data: row, error: e2 } = await supabase.from("dropship_files").select("pdf_b64").eq("file_id", f.file_id).single();
+      if (e2) throw new Error("packing slips: " + e2.message);
+      let bytes = b64ToBytes(row.pdf_b64);
+      row.pdf_b64 = null;
+      const pdf = await pdfjs.getDocument({ data: bytes }).promise; // pdf.js takes ownership of this buffer
+      let keep = null;
       for (let i = 1; i <= pdf.numPages; i++) {
-        const text = (await (await pdf.getPage(i)).getTextContent()).items.map((t) => t.str).join(" ");
-        for (const po of want) if (!found.has(po) && text.includes(po)) found.set(po, { fileId: f.file_id, bytes, pageIndex: i - 1 });
+        const page = await pdf.getPage(i);
+        const text = (await page.getTextContent()).items.map((t) => t.str).join(" ");
+        page.cleanup();
+        for (const po of want) if (!found.has(po) && text.includes(po)) found.set(po, { fileId: f.file_id, pageIndex: i - 1 });
       }
+      await pdf.destroy();
     }
   }
   return { found, missing: [...want].filter((po) => !found.has(po)) };
@@ -355,7 +369,7 @@ export async function packetPdf(supabase, boxes, filename = "Zales dropship prin
     for (const po of used[n].pos.map(String)) {
       const hit = found.get(po);
       if (!hit) continue;
-      if (!cache.has(hit.fileId)) cache.set(hit.fileId, await PDFDocument.load(hit.bytes));
+      if (!cache.has(hit.fileId)) cache.set(hit.fileId, await loadSlipFile(supabase, hit.fileId, PDFDocument));
       const [slip] = await out.copyPages(cache.get(hit.fileId), [hit.pageIndex]);
       out.addPage(slip);
     }
@@ -377,7 +391,7 @@ export async function packingSlipPdf(supabase, po) {
   const hit = found.get(key);
   if (!hit) return { missing: true, po: key };
   const { PDFDocument } = await import("pdf-lib");
-  const src = await PDFDocument.load(hit.bytes);
+  const src = await loadSlipFile(supabase, hit.fileId, PDFDocument);
   const out = await PDFDocument.create();
   const [pg] = await out.copyPages(src, [hit.pageIndex]);
   out.addPage(pg);

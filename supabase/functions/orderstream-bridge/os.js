@@ -87,7 +87,7 @@ const rel = (u) => u.replace(/^https?:\/\/[^/]+/, '').replace(/^\/dsm\//, '');
 
 // Parse each grid page once (re-parsing 50-row pages per SKU blew the edge worker's resource limit).
 let loadCache = new Map();
-const loadC = (html) => { let c = loadCache.get(html); if (!c) { c = cheerio.load(html); loadCache.set(html, c); } return c; };
+const loadC = (html) => { let c = loadCache.get(html); if (!c) { if (loadCache.size >= 2) loadCache = new Map(); c = cheerio.load(html); loadCache.set(html, c); } return c; };
 const rowsCache = new WeakMap();
 
 // The Inventory Update grid shows 50 SKUs per page. Its "next page" link is a javascript gotoPage() to an internal template
