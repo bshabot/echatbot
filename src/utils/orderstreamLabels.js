@@ -319,7 +319,7 @@ async function findSlipPages(supabase, pos, limit = 40) {
   const found = new Map();
   const { data: files, error } = await supabase
     .from("dropship_files")
-    .select("file_id, pdf_b64")
+    .select("file_id")
     .not("pdf_b64", "is", null)
     .order("fetched_at", { ascending: false })
     .limit(limit);
@@ -330,7 +330,10 @@ async function findSlipPages(supabase, pos, limit = 40) {
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
     for (const f of files) {
       if (![...want].some((po) => !found.has(po))) break;
-      const bytes = b64ToBytes(f.pdf_b64);
+      // one file at a time: pulling 40 files' base64 in a single request is too big and fails
+      const { data: row, error: e2 } = await supabase.from("dropship_files").select("pdf_b64").eq("file_id", f.file_id).single();
+      if (e2) throw new Error("packing slips: " + e2.message);
+      const bytes = b64ToBytes(row.pdf_b64);
       const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
       for (let i = 1; i <= pdf.numPages; i++) {
         const text = (await (await pdf.getPage(i)).getTextContent()).items.map((t) => t.str).join(" ");
