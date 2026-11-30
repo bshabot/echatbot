@@ -11,7 +11,7 @@ function serviceKey(): string {
 import { encodeBase64 } from "jsr:@std/encoding@1/base64";
 import { Jar, makeClient, httpLogin, SessionExpired } from "./client.js";
 import { parseQuickShip, parseRequestedMethod } from "./parse.js";
-import { shipOrder, invoiceOrder, updateStock, addInventorySku, addFormInfo, addStock, setStock, gridRow } from "./os.js";
+import { shipOrder, invoiceOrder, recordedInvoice, updateStock, addInventorySku, addFormInfo, addStock, setStock, gridRow } from "./os.js";
 
 const supa = createClient(Deno.env.get("SUPABASE_URL")!, serviceKey());
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, x-client-info, apikey, content-type, x-cron-secret" };
@@ -146,6 +146,14 @@ async function doRun(limit = 5) {
           const r: any = await (step === "ship" ? shipOrder : step === "invoice" ? invoiceOrder : updateStock)(c, job, { dry: false, onPlan: (p: unknown) => supa.from("dropship_jobs").update({ stock_plan: p }).eq("order_id", job.order_id) });
           await log(r.skipped ? "skipped" : "ok", { invoice_number: r.invoice_number });
           if (r.skipped && step === "invoice") {
+            // Maybe it was already invoiced by hand: read the invoice off the order page and record it.
+            const rec = await recordedInvoice(c, job).catch((e: unknown) => { if (e instanceof SessionExpired) throw e; return null; });
+            if (rec) {
+              await log("ok", { invoice_number: rec.invoice_number });
+              await patch(job.order_id, { status: "invoiced", invoice_number: rec.invoice_number, last_step: "invoice", last_step_at: new Date().toISOString(), error: null });
+              processed++;
+              continue;
+            }
             // Not on Needs Invoicing: do not pretend it was invoiced. Leave at shipped, retry, flag after 3 tries.
             const { count } = await supa.from("dropship_events").select("id", { count: "exact", head: true }).eq("order_id", job.order_id).eq("step", "invoice").eq("outcome", "skipped");
             if ((count ?? 0) >= 3) await patch(job.order_id, { prev_status: job.status, status: "error", last_step: "invoice", error: "invoice: order is not on Needs Invoicing after 3 tries. Check OrderStream and enter the invoice number by hand." });

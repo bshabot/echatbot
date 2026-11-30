@@ -91,6 +91,23 @@ export async function invoiceOrder(client, job, { dry }) {
   return { done: true, invoice_number: num };
 }
 
+// An order someone already invoiced by hand is not on Needs Invoicing. Read the invoice back off the order page
+// (Substatus Invoiced + the Invoice event's message) so we record it instead of failing. Returns null if it is not invoiced.
+export async function recordedInvoice(client, job) {
+  const html = await client.get(`gotoOrderRealmDisplay.do?orderid=${job.order_id}&action=web_view`);
+  const $ = cheerio.load(html);
+  const text = $('body').text().replace(/\s+/g, ' ');
+  if (!/Substatus\s*Invoiced/i.test(text)) return null;
+  const link = $('a').filter((_, a) => $(a).text().trim() === 'Invoice' && /openEventWindow/.test($(a).attr('href') || '')).first();
+  const url = ((link.attr('href') || '').match(/openEventWindow\(\s*['"]([^'"]+)['"]/) || [])[1];
+  if (!url) return null;
+  const msg = cheerio.load(await client.get(rel(url.replace(/&amp;/g, '&')))).root().text().replace(/\s+/g, ' ');
+  const number = (msg.match(/Invoice Number\s*(\d{6,})/i) || [])[1];
+  const po = (msg.match(/PO Number\s*(\d+)/i) || [])[1];
+  if (!number || (po && job.po_number && po !== String(job.po_number))) return null;
+  return { invoice_number: number, total: (msg.match(/Invoice Total\s*([\d.,]+)/i) || [])[1] ?? null };
+}
+
 const INV_URL = 'gotoUpdateInventorySearch.do?start_row=1&searchType=invQuickSearch&new=1&merchantList=signetjewelers';
 const rel = (u) => u.replace(/^https?:\/\/[^/]+/, '').replace(/^\/dsm\//, '');
 
