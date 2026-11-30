@@ -4,6 +4,7 @@
 // A chargeback becomes a QB CREDIT MEMO: CM# = the Signet chargeback number, PO # = the PO, one "Chargebacks" line.
 // A repayment (Signet paid the RP line back) becomes a SALES ORDER with the same shape.
 import { QB_SALES_ORDER_CUSTOMER } from "./qbClient.js";
+import { classifyRef } from "./signetRef.js";
 
 export const QB_REF_MAX = 11; // QuickBooks RefNumber limit
 export const QB_PO_MAX = 25; // QuickBooks PO # limit
@@ -63,11 +64,11 @@ export function buildCreditMemoPayload(deduction, memo, overrides = {}) {
   const customer = overrides.customer || QB_SALES_ORDER_CUSTOMER;
   const errors = [...n.errors, ...po.errors];
   if (!reference) errors.push("This chargeback has no Signet reference");
-  if (!typed) errors.push("Memo is required");
   if (!(amount > 0)) errors.push("Amount must be more than 0");
   if (overrides.txnDate && !/^\d{4}-\d{2}-\d{2}$/.test(overrides.txnDate)) errors.push("Date must be YYYY-MM-DD");
 
-  const memoText = typed ? `${typed} | Signet ref ${reference}` : "";
+  // Memo is optional: nothing typed -> just "Signet ref <full reference>"; typed -> "<typed> | Signet ref <full reference>".
+  const memoText = typed ? `${typed} | Signet ref ${reference}` : `Signet ref ${reference}`;
   const payload = {
     customer,
     ref_number: n.number,
@@ -121,7 +122,7 @@ function previewOf(kind, f) {
     `PO #: ${f.po || "(empty)"}`,
     `Item: ${f.item}`,
     `Amount: ${moneyText(f.amount)}`,
-    `Memo: ${f.memo || "(required)"}`,
+    `Memo: ${f.memo}`,
   ];
   if (f.noPo) lines.push(f.noPo);
   return { kind, number: f.number, customer: f.customer, po: f.po, item: f.item, amount: f.amount, memo: f.memo, text: lines.join("\n") };
@@ -173,4 +174,109 @@ export function repaymentEligibility(deduction, rpLine) {
   if (!rpLine) return { ok: false, reason: "No repayment line saved for this chargeback." };
   if (rpLine.status !== "PAID") return { ok: false, reason: "Signet has not paid the repayment yet." };
   return { ok: true, reason: "" };
+}
+
+// ── automatic posting after an upload ──────────────────────────────────────
+// Only two kinds are ever auto-posted; everything else stays in the list for a person to review.
+//   (a) CB price variance whose number fits QuickBooks as Signet writes it (CB01520871) -> CM# = that number.
+//   (b) LP late charge (LP<6-digit PO>SKU...) -> CM# = "LP" + PO + "-" + n (n = next free counter for that PO).
+export const AUTO_CAP = 50;
+const CB_RE = /^CB\d+$/i;
+const upper = (v) => clean(v).toUpperCase();
+
+/** Why this chargeback is NOT auto-posted, or "" if it is eligible. `opts.postedOn(d)` (optional) gives its Signet posting date. */
+export function autoSkipReason(d, opts = {}) {
+  const x = d || {};
+  if (x.qb_cm_ref || x.qb_txn_id) return "Already in QuickBooks";
+  if (x.status !== "new") return x.status === "disputed" ? "Disputed, not auto-posted" : "Already closed";
+  if (opts.postedOn) {
+    const on = opts.postedOn(x);
+    if (!on || on < (opts.dataStart || "2026-01-01")) return "Before the data start date";
+  }
+  if (!(Number(x.amount) > 0)) return "Amount is not more than 0";
+  const ref = clean(x.reference);
+  if (!ref) return "No reference";
+  const cl = classifyRef(ref);
+  if (cl.isRepayment) return "Repayment line, not a chargeback";
+  if (x.type === "price_variance" && CB_RE.test(ref)) return ref.length <= QB_REF_MAX ? "" : "Number too long for QuickBooks, needs a short number";
+  if (x.type === "late" && /^LP/i.test(ref)) {
+    if (!/^\d{6}$/.test(clean(x.po_number) || cl.po || "")) return "Late charge without a 6-digit PO, needs review";
+    return "";
+  }
+  if (x.type === "price_variance") return "Price variance with a suffix (FRT/other), needs review";
+  const why = { qc: "QC chargeback, reviewed by hand", zales_late: "Zales late fee, reviewed by hand", allowance: "Allowance (PAC), reviewed by hand", late: "Late charge in an unexpected format, needs review" };
+  return why[x.type] || "Unknown chargeback type, needs review";
+}
+export const autoEligible = (d, opts) => autoSkipReason(d, opts) === "";
+
+/**
+ * The CM# to use for an auto-posted chargeback. usedRefs: Set of numbers already taken (saved qb_cm_ref values
+ * plus any found in QuickBooks). CB numbers are never touched; LP gets the first free LP<PO>-<n>.
+ * -> { number } or { skip: reason }
+ */
+export function autoCmNumber(d, usedRefs = new Set()) {
+  const used = new Set([...usedRefs].map(upper));
+  const ref = clean(d?.reference);
+  if (CB_RE.test(ref)) {
+    if (ref.length > QB_REF_MAX) return { skip: "Number too long for QuickBooks, needs a short number" };
+    return used.has(upper(ref)) ? { skip: `CM# ${ref} is already used in QuickBooks` } : { number: ref };
+  }
+  const po = clean(d?.po_number) || classifyRef(ref).po || "";
+  if (!/^\d{6}$/.test(po)) return { skip: "Late charge without a 6-digit PO, needs review" };
+  for (let n = 1; ; n++) {
+    const number = `LP${po}-${n}`;
+    if (number.length > QB_REF_MAX) return { skip: `No free short number left for PO ${po} (${number} is over ${QB_REF_MAX} characters)` };
+    if (!used.has(number)) return { number };
+  }
+}
+
+/**
+ * Plan one auto-post batch. usedRefs = all saved qb_cm_ref values (a Set or array).
+ * -> { toPost: [{ item, number }], skipped: [{ item, reason }], waiting, total, totalAll }
+ * total = dollars in toPost (what the confirm shows); waiting = eligible ones past the cap ("run again").
+ * Numbers handed out within the batch are reserved, so two LP charges on one PO get -1 and -2.
+ */
+export function planAutoPost(deductions, usedRefs = [], { cap = AUTO_CAP, ...opts } = {}) {
+  const used = new Set([...usedRefs].map(upper));
+  const toPost = [], skipped = [];
+  let waiting = 0;
+  for (const item of deductions || []) {
+    if (item.status !== "new" || item.qb_cm_ref || item.qb_txn_id) continue; // done / disputed / already posted: not a candidate
+    const why = autoSkipReason(item, opts);
+    if (why) { skipped.push({ item, reason: why }); continue; }
+    const n = autoCmNumber(item, used);
+    if (n.skip) { skipped.push({ item, reason: n.skip }); continue; }
+    if (toPost.length >= cap) { waiting++; continue; }
+    used.add(upper(n.number));
+    toPost.push({ item, number: n.number });
+  }
+  const total = Math.round(toPost.reduce((a, x) => a + Number(x.item.amount), 0) * 100) / 100;
+  return { toPost, skipped, waiting, total };
+}
+
+/**
+ * Run a plan one item at a time. post(entry) -> { ok } | { skip, message } (not posted, batch continues) | { unknown, message } | { message } (both stop the batch).
+ * The FIRST failure or unknown outcome stops the batch; nothing after it is attempted.
+ * -> { posted: [{ entry, result }], stoppedAt: { entry, result } | null, notAttempted: [entry] }
+ */
+export async function runAutoPost(toPost, post) {
+  const posted = [], skippedLater = [];
+  for (let i = 0; i < toPost.length; i++) {
+    const entry = toPost[i];
+    const result = await post(entry);
+    if (result?.skip) { skippedLater.push({ entry, reason: result.message || "Skipped" }); continue; } // e.g. the CM# is already in QB: not a write failure
+    if (!result?.ok) return { posted, skippedLater, stoppedAt: { entry, result: result || { message: "No answer" } }, notAttempted: toPost.slice(i + 1) };
+    posted.push({ entry, result });
+  }
+  return { posted, skippedLater, stoppedAt: null, notAttempted: [] };
+}
+
+/** Group skip reasons for the summary: [{ reason, count, examples: [reference,...] }]. */
+export function groupSkipped(skipped) {
+  const m = new Map();
+  for (const { item, reason } of skipped) {
+    if (!m.has(reason)) m.set(reason, { reason, count: 0, examples: [] });
+    const g = m.get(reason); g.count++; if (g.examples.length < 3) g.examples.push(item.reference);
+  }
+  return [...m.values()].sort((a, b) => b.count - a.count);
 }

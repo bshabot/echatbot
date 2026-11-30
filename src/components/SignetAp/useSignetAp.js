@@ -2,11 +2,12 @@
 // and holds every Supabase write (deduction memo/dispute, issue memo/status, Compare notes).
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as XLSX from "xlsx";
+import usePersistedState from "../../Hooks/usePersistedState";
 import { useSupabase } from "../SupaBaseProvider";
 import { useAlert } from "../Alerts/AlertContext";
 import { useGenericStore } from "../../store/VendorStore";
 import { fetchQbArTxns, findCreditMemo, findSalesOrder, isQbEnabled, isUnknownOutcome, postSignetDocument } from "../../utils/qbClient";
-import { idempotencyKeyFor, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
+import { AUTO_CAP, autoCmNumber, buildCreditMemoPayload, duplicateState, groupSkipped, idempotencyKeyFor, planAutoPost, runAutoPost, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
 import {
   parseSignetExport, diffSignetRows, derivePaymentRuns, deriveDeductions, planDeductionWrites, planRunWrites, qbInvoicesFrom, qbWindowStart, splitByDataStart, DATA_START, applyDataStart,
 } from "../../utils/signetAp";
@@ -39,6 +40,13 @@ export default function useSignetAp() {
   const [data, setData] = useState({ rows: [], runs: [], deductions: [], notes: {}, loaded: false });
   const [qb, setQb] = useState({ status: "idle", invoices: null, error: null });
   const [busy, setBusy] = useState("");
+  // Auto-post settings: saved per browser (same mechanism as the page's other settings). OFF by default; "ask first" ON by default.
+  const [auto, setAuto] = usePersistedState("signetap.autopost", false, (v) => typeof v === "boolean");
+  const [askFirst, setAskFirst] = usePersistedState("signetap.autopost.ask", true, (v) => typeof v === "boolean");
+  const [autoPrompt, setAutoPrompt] = useState(null); // plan waiting for the "Post / Skip this time" answer
+  const [autoResult, setAutoResult] = useState(null);
+  const [autoBusy, setAutoBusy] = useState(false);
+  const autoAfterUpload = useRef(null);
   const qbTried = useRef(false);
 
   const load = useCallback(async () => {
@@ -108,6 +116,7 @@ export default function useSignetAp() {
       for (const c of chunks(plan.logs, 500)) must(await supabase.from("signet_deduction_log").insert(c), "Saving log");
       await load();
       showAlert(`Signet export: ${d.inserts.length} new, ${d.updates.length} changed, ${d.touched.length} unchanged lines${parsed.skipped ? `, ${parsed.skipped} skipped (no Vim Invoice#)` : ""}${tooOld.length ? `, ${tooOld.length} skipped (before ${DATA_START})` : ""}. ${plan.inserts.length} new chargebacks.`);
+      autoAfterUpload.current?.(); // no-op unless auto-post is switched on
     } catch (e) {
       err(`Upload failed: ${e.message}`);
     } finally {
@@ -135,7 +144,7 @@ export default function useSignetAp() {
   // ── QuickBooks: credit memo per chargeback / sales order per repayment. DRY RUN unless the confirm click calls createInQb. ──
   const qbEnabled = isQbEnabled(settings);
   const previewQb = useCallback((kind, payload) => postSignetDocument(kind, payload, { settings, dryRun: true }), [settings]);
-  const createInQb = async (kind, d, payload) => {
+  const createInQb = async (kind, d, payload, _rp, { by } = {}) => {
     const number = payload.ref_number, label = kind === "so" ? "sales order" : "credit memo";
     try {
       // Re-check right before writing: QuickBooks is the source of truth for "does this number exist".
@@ -144,13 +153,13 @@ export default function useSignetAp() {
       const created = await postSignetDocument(kind, payload, { settings, dryRun: false, idempotencyKey: idempotencyKeyFor(kind, number) });
       if (created?.skipped) return { ok: false, message: "The QuickBooks integration is off in Settings." };
       const txnId = txnIdOf(created), at = new Date().toISOString();
-      const fields = savedFieldsAfterCreate(kind, { number, txnId: txnId || null, who, at });
+      const fields = savedFieldsAfterCreate(kind, { number, txnId: txnId || null, who: by || who, at });
       setData((s) => ({ ...s, deductions: s.deductions.map((x) => (x.vim_invoice === d.vim_invoice ? { ...x, ...fields } : x)) }));
       let saveError = "";
       const up = await supabase.from("signet_deductions").update({ ...fields, updated_at: at }).eq("vim_invoice", d.vim_invoice);
       if (up.error) saveError = up.error.message;
       const lg = await supabase.from("signet_deduction_log").insert({
-        vim_invoice: d.vim_invoice, who, at, from_value: kind === "so" ? "repayment" : d.status,
+        vim_invoice: d.vim_invoice, who: by || who, at, from_value: kind === "so" ? "repayment" : d.status,
         to_value: kind === "so" ? `repayment added to QB as sales order ${number}` : `done (added to QB as credit memo ${number})`,
       });
       if (lg.error && !saveError) saveError = `log: ${lg.error.message}`;
@@ -159,6 +168,83 @@ export default function useSignetAp() {
       if (isUnknownOutcome(e)) return { ok: false, unknown: true, message: `QuickBooks did not answer in time. ${label} ${number} may or may not have been created. Check QuickBooks for ${number} before trying again.` };
       return { ok: false, message: e.message };
     }
+  };
+
+  // ── AUTO-POST after an upload (OFF unless switched on). Same safe path as the manual dialog:
+  //    dry run -> must be valid with no duplicate -> re-check QB -> create with key cm:{ref} -> save ids + log.
+  //    The first failure or unknown outcome stops the batch. Repayments are never auto-posted. ──
+  const planNow = async () => {
+    const [rows, deds] = await Promise.all([fetchAll(supabase, "signet_ap_rows", "vim_invoice"), fetchAll(supabase, "signet_deductions", "vim_invoice")]);
+    const f = applyDataStart(rows.map(normRow), deds.map(normDed));
+    const byVim = new Map(f.rows.map((r) => [r.vim_invoice, r]));
+    const used = deds.map((x) => x.qb_cm_ref).filter(Boolean);
+    const plan = planAutoPost(f.deductions, used, { cap: AUTO_CAP, postedOn: (x) => byVim.get(x.vim_invoice)?.posting_date, dataStart: DATA_START });
+    return { plan, used };
+  };
+  const postOneAuto = async ({ item, number }, usedSet) => {
+    let num = number;
+    for (let tries = 0; tries < 6; tries++) {
+      const b = buildCreditMemoPayload(item, item.note, { number: num });
+      if (!b.ok) return { skip: true, message: b.errors.join("; ") };
+      let res;
+      try { res = await previewQb("cm", b.payload); } catch (e) { return { ok: false, message: `Dry run failed: ${e.message}` }; }
+      if (res?.skipped) return { ok: false, message: "The QuickBooks integration is off in Settings." };
+      const dup = duplicateState(res?.duplicate_check, "credit memo", num);
+      if (dup.state === "duplicate") {
+        if (item.type !== "late") return { skip: true, message: `${num} is already in QuickBooks, needs a look` };
+        usedSet.add(num.toUpperCase()); // LP counter taken in QB: move to the next free one
+        const nx = autoCmNumber(item, usedSet);
+        if (nx.skip) return { skip: true, message: nx.skip };
+        num = nx.number; usedSet.add(num.toUpperCase());
+        continue;
+      }
+      if (dup.state !== "clear") return { ok: false, message: dup.message };
+      if (!res?.valid) return { ok: false, message: `QuickBooks rejected the preview for ${num}: ${(res?.errors || []).join("; ")}` };
+      return createInQb("cm", item, b.payload, null, { by: "auto (upload)" });
+    }
+    return { skip: true, message: "Couldn't find a free number" };
+  };
+  const runAuto = async ({ plan, used }) => {
+    setAutoBusy(true);
+    try {
+      const usedSet = new Set([...used, ...plan.toPost.map((x) => x.number)].map((x) => String(x).toUpperCase()));
+      const r = await runAutoPost(plan.toPost, (entry) => postOneAuto(entry, usedSet));
+      const out = {
+        posted: r.posted.map((x) => ({ number: x.result.number, reference: x.entry.item.reference, amount: x.entry.item.amount, saveError: x.result.saveError })),
+        skippedLater: r.skippedLater.map((x) => ({ reference: x.entry.item.reference, reason: x.reason })),
+        stopped: r.stoppedAt ? { reference: r.stoppedAt.entry.item.reference, number: r.stoppedAt.entry.number, message: r.stoppedAt.result.message, unknown: !!r.stoppedAt.result.unknown } : null,
+        notAttempted: r.notAttempted.length, skipped: groupSkipped(plan.skipped), waiting: plan.waiting,
+      };
+      setAutoResult(out);
+      const need = plan.skipped.length + out.skippedLater.length + (out.stopped ? 1 : 0) + out.notAttempted;
+      showAlert(`Posted ${out.posted.length} to QuickBooks, ${need} need a look.`, out.stopped ? { variant: "error" } : undefined);
+      await load();
+    } catch (e) {
+      err(`Auto-post failed: ${e.message}`);
+    } finally {
+      setAutoBusy(false);
+    }
+  };
+  // Plan, then either ask ("Post / Skip this time") or go straight ahead when "ask first" is off.
+  const autoPostNow = async () => {
+    if (!auto || !isQbEnabled(settings)) return;
+    try {
+      const planned = await planNow();
+      if (!planned.plan.toPost.length) { setAutoResult({ posted: [], skippedLater: [], stopped: null, notAttempted: 0, skipped: groupSkipped(planned.plan.skipped), waiting: planned.plan.waiting, empty: true }); return; }
+      if (askFirst) setAutoPrompt(planned);
+      else await runAuto(planned);
+    } catch (e) {
+      err(`Auto-post couldn't start: ${e.message}`);
+    }
+  };
+  autoAfterUpload.current = autoPostNow; // always the latest closure (settings / toggles)
+  const confirmAuto = async () => {
+    const shown = autoPrompt;
+    setAutoPrompt(null);
+    if (!shown) return;
+    const fresh = await planNow(); // data may have changed while the question was open
+    if (fresh.plan.toPost.length !== shown.plan.toPost.length || fresh.plan.total !== shown.plan.total) { setAutoPrompt(fresh); return; }
+    await runAuto(fresh);
   };
 
   // ── invoice issues + Compare notes (invoice_match_notes) ──
@@ -180,5 +266,5 @@ export default function useSignetAp() {
     return !error;
   };
 
-  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb };
+  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, autoPost: { on: auto, setOn: setAuto, askFirst, setAskFirst, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: autoPostNow, confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
 }

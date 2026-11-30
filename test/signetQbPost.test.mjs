@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   qbNumberFor, buildCreditMemoPayload, buildRepaymentSoPayload, alreadyPostedMessage, duplicateState,
   idempotencyKeyFor, savedFieldsAfterCreate, txnIdOf, repaymentEligibility, TOO_LONG_MSG, NO_PO_NOTE,
+  autoEligible, autoSkipReason, autoCmNumber, planAutoPost, runAutoPost, groupSkipped, AUTO_CAP,
 } from "../src/utils/signetQbPost.js";
 
 const CB = { vim_invoice: "9001", reference: "CB01520871", po_number: "156490", amount: 1072.26 };
@@ -49,10 +50,14 @@ test("amount is always positive on the credit memo", () => {
   assert.equal(buildCreditMemoPayload({ ...CB, amount: -1072.26 }, "x").payload.lines[0].amount, "1072.26");
 });
 
-test("memo is required", () => {
-  const r = buildCreditMemoPayload(CB, "   ");
-  assert.equal(r.ok, false);
-  assert.ok(r.errors.includes("Memo is required"));
+test("memo is optional: default is just the Signet ref; typed keeps the old format", () => {
+  for (const m of ["", "   ", undefined]) {
+    const r = buildCreditMemoPayload(CB, m);
+    assert.equal(r.ok, true);
+    assert.equal(r.payload.memo, "Signet ref CB01520871");
+    assert.match(r.preview.text, /Memo: Signet ref CB01520871$/m);
+  }
+  assert.equal(buildCreditMemoPayload(CB, "Price variance").payload.memo, "Price variance | Signet ref CB01520871");
 });
 
 test("zero amount is rejected", () => {
@@ -139,4 +144,110 @@ test("repayment eligibility", () => {
   assert.equal(repaymentEligibility({ ...CB, qb_txn_id: "T1" }, { ...RP, status: "APPROVED" }).ok, false);
   assert.equal(repaymentEligibility({ ...CB, qb_txn_id: "T1", qb_repayment_txn_id: "S" }, RP).ok, false);
   assert.equal(repaymentEligibility({ ...CB, qb_txn_id: "T1" }, null).ok, false);
+});
+
+// ── auto-post ──
+const ded = (o) => ({ status: "new", amount: 100, type: "price_variance", reference: "CB01520871", po_number: "156490", ...o });
+const LPD = (o) => ded({ type: "late", reference: "LP156489SKU12345678", po_number: "156489", ...o });
+
+test("auto eligibility: CB price variance and LP late only", () => {
+  assert.equal(autoEligible(ded()), true);
+  assert.equal(autoEligible(LPD()), true);
+  assert.equal(autoEligible(ded({ type: "qc", reference: "QC156490/1SKU123" })), false);
+  assert.equal(autoEligible(ded({ type: "zales_late", reference: "ZALELATE123" })), false);
+  assert.equal(autoEligible(ded({ type: "allowance", reference: "PAC123" })), false);
+  assert.equal(autoEligible(ded({ type: "unknown", reference: "CB01520871FRT" })), false);
+  assert.equal(autoEligible(ded({ type: "unknown", reference: "WHATEVER" })), false);
+  assert.match(autoSkipReason(ded({ type: "qc", reference: "QC156490/1" })), /QC/);
+});
+
+test("auto: CB with a suffix or too long is not auto-posted", () => {
+  assert.match(autoSkipReason(ded({ reference: "CB01520871FRT" })), /suffix|review/i);
+  assert.match(autoSkipReason(ded({ reference: "CB015208712345" })), /too long/i);
+  assert.match(autoSkipReason(ded({ reference: "156490/1QCCB", type: "qc" })), /QC/);
+});
+
+test("auto: no-PO LP, bad PO, amount, status, already posted, window", () => {
+  assert.match(autoSkipReason(LPD({ po_number: null, reference: "LPSKU" })), /6-digit PO/);
+  assert.match(autoSkipReason(LPD({ po_number: "12345", reference: "LP12345SKU12345678" })), /6-digit PO/);
+  assert.match(autoSkipReason(ded({ amount: 0 })), /not more than 0/);
+  assert.equal(autoEligible(ded({ status: "done" })), false);
+  assert.equal(autoEligible(ded({ status: "disputed" })), false);
+  assert.equal(autoEligible(ded({ qb_cm_ref: "CB01520871" })), false);
+  assert.equal(autoEligible(ded({ qb_txn_id: "T1" })), false);
+  const old = { postedOn: () => "2025-12-31" }, ok = { postedOn: () => "2026-01-01" };
+  assert.match(autoSkipReason(ded(), old), /data start/);
+  assert.equal(autoEligible(ded(), ok), true);
+  assert.equal(autoEligible(ded(), { postedOn: () => null }), false);
+});
+
+test("autoCmNumber: CB untouched, LP counter, cap on length", () => {
+  assert.deepEqual(autoCmNumber(ded()), { number: "CB01520871" });
+  assert.deepEqual(autoCmNumber(LPD()), { number: "LP156489-1" });
+  assert.deepEqual(autoCmNumber(LPD(), new Set(["LP156489-1"])), { number: "LP156489-2" });
+  assert.deepEqual(autoCmNumber(LPD(), ["lp156489-1", "LP156489-2"]), { number: "LP156489-3" });
+  assert.deepEqual(autoCmNumber(LPD(), new Set(["LP156490-1"])), { number: "LP156489-1" }); // other PO's counter is separate
+  assert.equal(autoCmNumber(LPD()).number.length, 10);
+  const full = new Set(Array.from({ length: 99 }, (_, i) => `LP156489-${i + 1}`));
+  assert.equal(autoCmNumber(LPD(), full).number, undefined);
+  assert.match(autoCmNumber(LPD(), full).skip, /No free short number/);
+  assert.match(autoCmNumber(ded(), new Set(["CB01520871"])).skip, /already used/);
+});
+
+test("planAutoPost: batches, reserves LP numbers, skips, reasons", () => {
+  const list = [
+    ded({ vim_invoice: "1" }),
+    LPD({ vim_invoice: "2", amount: 20.5 }),
+    LPD({ vim_invoice: "3", reference: "LP156489SKU99999999", amount: 10 }),
+    ded({ vim_invoice: "4", type: "qc", reference: "QC1/2" }),
+    ded({ vim_invoice: "5", status: "done" }),
+    ded({ vim_invoice: "6", reference: "CB01520999", qb_cm_ref: "CB01520999" }),
+    ded({ vim_invoice: "7", reference: "CB01520871FRT", type: "unknown" }),
+  ];
+  const p = planAutoPost(list, ["LP156489-1"]);
+  assert.deepEqual(p.toPost.map((x) => x.number), ["CB01520871", "LP156489-2", "LP156489-3"]);
+  assert.equal(p.total, 130.5);
+  assert.equal(p.skipped.length, 2); // QC + FRT; done and already-posted are not candidates
+  assert.equal(p.waiting, 0);
+  const g = groupSkipped(p.skipped);
+  assert.equal(g.reduce((a, x) => a + x.count, 0), 2);
+});
+
+test("planAutoPost: cap leaves the rest waiting", () => {
+  const list = Array.from({ length: 5 }, (_, i) => ded({ vim_invoice: String(i), reference: `CB0000000${i}` }));
+  const p = planAutoPost(list, [], { cap: 3 });
+  assert.equal(p.toPost.length, 3);
+  assert.equal(p.waiting, 2);
+  assert.equal(AUTO_CAP, 50);
+  assert.equal(planAutoPost(list, []).toPost.length, 5);
+});
+
+test("planAutoPost: window option applies", () => {
+  const p = planAutoPost([ded({ vim_invoice: "1" })], [], { postedOn: () => "2025-06-01" });
+  assert.equal(p.toPost.length, 0);
+  assert.match(p.skipped[0].reason, /data start/);
+});
+
+test("runAutoPost stops at the first failure or unknown and attempts nothing after", async () => {
+  const items = ["a", "b", "c", "d"].map((n) => ({ number: n }));
+  const seen = [];
+  const r = await runAutoPost(items, async (e) => { seen.push(e.number); return e.number === "b" ? { unknown: true, message: "check QB" } : { ok: true }; });
+  assert.deepEqual(seen, ["a", "b"]);
+  assert.equal(r.posted.length, 1);
+  assert.equal(r.stoppedAt.entry.number, "b");
+  assert.equal(r.stoppedAt.result.unknown, true);
+  assert.deepEqual(r.notAttempted.map((x) => x.number), ["c", "d"]);
+  const ok = await runAutoPost(items, async () => ({ ok: true }));
+  assert.equal(ok.posted.length, 4);
+  assert.equal(ok.stoppedAt, null);
+  const thrown = await runAutoPost(items, async () => undefined);
+  assert.equal(thrown.stoppedAt.entry.number, "a");
+});
+
+test("runAutoPost: a skip (CM# already in QB) does not stop the batch", async () => {
+  const items = ["a", "b", "c"].map((n) => ({ number: n }));
+  const r = await runAutoPost(items, async (e) => (e.number === "b" ? { skip: true, message: "exists" } : { ok: true }));
+  assert.equal(r.posted.length, 2);
+  assert.equal(r.skippedLater.length, 1);
+  assert.equal(r.stoppedAt, null);
 });

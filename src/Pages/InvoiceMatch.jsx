@@ -5,6 +5,7 @@ import PaymentsTab from "../components/SignetAp/PaymentsTab";
 import ChargebacksTab from "../components/SignetAp/ChargebacksTab";
 import IssuesTab, { issueRowCounts } from "../components/SignetAp/IssuesTab";
 import CompareTab from "../components/SignetAp/CompareTab";
+import { AutoPostBar, AutoPostConfirm, AutoPostSummary } from "../components/SignetAp/AutoPost";
 import { qbWindowStart, buildInvoiceIssues, buildMissingFromSignet, buildUpcoming, derivePaymentRuns, lastUpdated, linkedRefsFrom } from "../utils/signetAp";
 import { groupByPoType, updatedText } from "../utils/signetApView";
 
@@ -60,6 +61,10 @@ export default function InvoiceMatch() {
           <button onClick={() => setCompare(!compare)} className={link}>{compare ? "Back to Payments" : "Compare report"}</button>
         </div>
       </div>
+
+      <AutoPostBar ap={sa.autoPost} qbEnabled={sa.qbEnabled} />
+      <AutoPostSummary ap={sa.autoPost} />
+      <AutoPostConfirm ap={sa.autoPost} />
 
       {compare ? (
         <CompareTab savedRows={rows} notes={notes} saveNote={sa.saveNoteRow} setNoteStatus={sa.setNoteStatus} />

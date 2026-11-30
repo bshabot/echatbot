@@ -106,8 +106,8 @@ export default function QbPostDialog({ kind, items, enabled, onClose, onPreview,
                     {!q.fits && <span className="mt-1 block text-xs text-amber-700">{`Signet's number ${q.ref} is longer than QuickBooks allows (max ${QB_REF_MAX}). Enter a short number.`}</span>}
                   </label>
                   {kind === "cm" && (
-                    <label className="text-sm"><span className="mb-1 block text-xs text-[#4b5563]">Memo (required)</span>
-                      <input value={f.memo} onChange={(e) => set(vim, { memo: e.target.value })} disabled={!!r?.ok || busy} placeholder="What is this chargeback?" aria-label="Memo" className="min-h-[44px] w-full rounded-lg border border-[#d1d5db] px-3 text-sm" />
+                    <label className="text-sm"><span className="mb-1 block text-xs text-[#4b5563]">Memo (optional)</span>
+                      <input value={f.memo} onChange={(e) => set(vim, { memo: e.target.value })} disabled={!!r?.ok || busy} placeholder={`Empty = "Signet ref ${d.reference}"`} aria-label="Memo" className="min-h-[44px] w-full rounded-lg border border-[#d1d5db] px-3 text-sm" />
                     </label>
                   )}
                 </div>
