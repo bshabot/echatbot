@@ -520,6 +520,7 @@ export default function OrderStream() {
   const [batches, setBatches] = useState([]); // [{ key, at, oldest, trackings }] newest first
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(null);
+  const [poText, setPoText] = useState("");
   const loadBatches = useCallback(async () => {
     const { data } = await supabase.from("ups_labels").select("tracking, created_at").is("voided_at", null).order("created_at", { ascending: false }).limit(500);
     const out = [];
@@ -566,6 +567,24 @@ export default function OrderStream() {
       const stamp = b.key;
       const pk = await packetPdf(supabase, boxes, `Zales dropship print packet ${stamp}.pdf`);
       if (pk.missing.length) setNote({ kind: "err", text: `Packing slip not found for PO ${pk.missing.join(", ")}.` });
+    } catch (e) {
+      setNote({ kind: "err", text: e.message });
+    } finally {
+      setBatchBusy(null);
+    }
+  }
+
+  // Packet (label + packing slip) for just the POs typed in. Refuses if any slip is missing, like every packet.
+  async function printPoList() {
+    setNote(null); setBatchBusy("pos");
+    try {
+      const want = new Set((poText.match(/\d{6,}/g) || []));
+      if (!want.size) throw new Error("Type or paste PO numbers first.");
+      const jobs = rows.filter((r) => want.has(String(r.po_number)) && r.tracking);
+      const gone = [...want].filter((po) => !jobs.some((r) => String(r.po_number) === po));
+      if (gone.length) throw new Error(`No labeled order found for PO ${gone.join(", ")}.`);
+      const boxes = await boxesFromStored(supabase, jobs);
+      await packetPdf(supabase, boxes, `Zales dropship print packet (${jobs.length} POs).pdf`);
     } catch (e) {
       setNote({ kind: "err", text: e.message });
     } finally {
@@ -659,6 +678,12 @@ export default function OrderStream() {
                   </div>
                 );
               })}
+              <div className="mt-2 flex items-center gap-2 border-t pt-2">
+                <input value={poText} onChange={(e) => setPoText(e.target.value)} placeholder="Paste PO numbers (any separator)" className="w-80 rounded border px-2 py-1" />
+                <button onClick={printPoList} disabled={batchBusy === "pos" || !poText.trim()} className="inline-flex items-center gap-1 text-blue-600 hover:underline disabled:text-gray-400">
+                  <FileText size={12} /> {batchBusy === "pos" ? "Building..." : "Print packet for these POs"}
+                </button>
+              </div>
             </div>
           )}
         </div>
