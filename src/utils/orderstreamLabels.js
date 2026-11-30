@@ -66,6 +66,14 @@ export function customerShipTo(job) {
   };
 }
 
+// Service speed: Ground < Next Day Air Saver < Next Day Air. The page picker can UPGRADE what the order asked for, never downgrade it.
+const SVC_RANK = { "03": 1, "13": 2, "01": 3 };
+export function effService(box, picker) {
+  const asked = box.service;
+  if (!asked) return picker;
+  return (SVC_RANK[picker] || 0) > (SVC_RANK[asked] || 0) ? picker : asked;
+}
+
 // The ship method the Signet order asked for (stored by the bridge in detail.requested_method).
 // Anything we cannot map exactly is refused: never guess a service or drop a signature.
 export function requestedService(job) {
@@ -154,7 +162,7 @@ const upsBox = (box, idx) => ({
 export async function sandboxCheck(supabase, plan, service = "03") {
   for (const [idx, box] of plan.entries()) {
     try {
-      await createUpsLabels(supabase, { boxes: [upsBox(box, idx)], service: box.service || service, signature: !!box.signature, test: true, shipToPreset: "zales_customer", customerShipTo: box.shipTo });
+      await createUpsLabels(supabase, { boxes: [upsBox(box, idx)], service: effService(box, service), signature: !!box.signature, test: true, shipToPreset: "zales_customer", customerShipTo: box.shipTo });
     } catch (e) {
       throw new Error(`Sandbox failed for PO ${box.pos.join(", ")}: ${e.message}`);
     }
@@ -182,21 +190,21 @@ export async function createOrderLabels(supabase, plan, { test = true, service =
   for (const [idx, box] of plan.entries()) {
     const res = await createUpsLabels(supabase, {
       boxes: [upsBox(box, idx)],
-      service: box.service || service, // what the order asked for wins over the page's service picker
+      service: effService(box, service), // faster of (order request, page picker): an upgrade wins, never a downgrade
       signature: !!box.signature,
       test,
       shipToPreset: "zales_customer",
       customerShipTo: box.shipTo,
     });
     const pkg = res.packages[0];
-    if (res.service && res.service !== (box.service || service)) throw new Error(`UPS returned service ${res.service}, order asked for ${box.service || service}. Void tracking ${pkg.tracking} before retrying.`);
+    if (res.service && res.service !== (effService(box, service))) throw new Error(`UPS returned service ${res.service}, order asked for ${effService(box, service)}. Void tracking ${pkg.tracking} before retrying.`);
     if (!test && !!res.signature !== !!box.signature) throw new Error(`Signature setting on the label does not match the order (tracking ${pkg.tracking}). Void it before retrying.`);
     boxes.push({ ...box, tracking: pkg.tracking, labelB64: pkg.labelB64, shipmentId: res.shipmentId });
     if (!test) {
       for (const j of box.jobs) {
         const { error } = await supabase
           .from("dropship_jobs")
-          .update({ status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(box.service || service), error: null, updated_at: new Date().toISOString() })
+          .update({ status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(effService(box, service)), error: null, updated_at: new Date().toISOString() })
           .eq("order_id", j.order_id)
           .in("status", ["new", "error"]);
         if (error) jobUpdateErrors.push(`${j.order_id}: ${error.message}`);

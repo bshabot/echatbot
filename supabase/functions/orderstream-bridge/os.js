@@ -42,8 +42,10 @@ export async function shipOrder(client, job, { dry }) {
   const reqCode = { 'ups ground': '03', 'ups next day air saver': '13', 'ups next day air': '01' }[reqRaw.replace(/,\s*signature required$/i, '').trim().toLowerCase()];
   if (!reqCode) throw new Error(`ship check: requested method "${reqRaw || 'none recorded'}" is not one we can verify. Check the order on OrderStream.`);
   const tracked = /^1Z/i.test(job.tracking) ? job.tracking.slice(8, 10) : null;
-  if (tracked !== reqCode) throw new Error(`ship check: order asked for "${reqRaw}" (service ${reqCode}) but label ${job.tracking} is service ${tracked ?? 'unknown'}. Void it and make a new label.`);
-  if (SHIP_CODE[reqCode] !== method) throw new Error(`ship check: ship method ${job.ship_method} does not match requested "${reqRaw}".`);
+  const RANK = { '03': 1, '13': 2, '01': 3 };
+  // A label FASTER than requested is a deliberate upgrade and is fine; slower or unknown is refused.
+  if (!tracked || !RANK[tracked] || RANK[tracked] < RANK[reqCode]) throw new Error(`ship check: order asked for "${reqRaw}" (service ${reqCode}) but label ${job.tracking} is service ${tracked ?? 'unknown'}. Void it and make a new label.`);
+  if (SHIP_CODE[tracked] !== method) throw new Error(`ship check: ship method ${job.ship_method} does not match the label's service (${tracked}).`);
   const o = `order(${job.order_id})`;
   set(out, `${o}.shipmentdate`, today());
   set(out, `${o}.box(1).trackingnumber`, job.tracking);
