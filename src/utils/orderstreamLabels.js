@@ -251,7 +251,7 @@ async function buildPackSheet(boxes) {
 
     // TOP HALF: label exactly 6in x 4in
     const lw = 6 * 72, lh = 4 * 72;
-    doc.addImage(await labelPng(r.labelB64), "PNG", M, M, lw, lh);
+    doc.addImage(await labelPng(r.labelB64), "PNG", M, M, lw, lh, undefined, "FAST"); // FAST = lossless deflate; keeps barcodes exact, packet stays small
     doc.setDrawColor(153).setLineWidth(0.5);
     doc.rect(M, M, lw, lh);
     doc.setLineDashPattern([4, 3], 0);
