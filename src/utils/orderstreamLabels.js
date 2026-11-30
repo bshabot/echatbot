@@ -374,6 +374,12 @@ export async function packetPdf(supabase, boxes, filename = "Zales dropship prin
   const sheet = await PDFDocument.load(doc.output("arraybuffer"));
   const allPos = [...new Set(used.flatMap((b) => b.pos.map(String)))];
   const { found, missing } = await findSlipPages(supabase, allPos);
+  // Never print a packet that is missing a packing slip: someone would ship without it.
+  if (missing.length) {
+    const err = new Error(`Not printed: no packing slip yet for PO ${missing.join(", ")}. The robot downloads slips from OrderStream; try again after the next sync.`);
+    err.missingPos = missing;
+    throw err;
+  }
   const sheetPages = await out.copyPages(sheet, used.map((_, n) => n));
   const pdfCache = new Map();
   for (let n = 0; n < used.length; n++) {
