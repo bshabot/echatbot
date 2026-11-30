@@ -314,7 +314,7 @@ async function buildPackSheet(boxes) {
 const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
 // Finds which stored packing-slip file + page holds each PO. Returns { found: Map(po -> {fileId, bytes, pageIndex}), missing: [po] }.
-async function findSlipPages(supabase, pos, limit = 6) {
+async function findSlipPages(supabase, pos, limit = 40) {
   const want = new Set(pos.map(String));
   const found = new Map();
   const { data: files, error } = await supabase
