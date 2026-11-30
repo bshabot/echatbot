@@ -10,7 +10,7 @@ function serviceKey(): string {
 }
 import { encodeBase64 } from "jsr:@std/encoding@1/base64";
 import { Jar, makeClient, httpLogin, SessionExpired } from "./client.js";
-import { parseQuickShip } from "./parse.js";
+import { parseQuickShip, parseRequestedMethod } from "./parse.js";
 import { shipOrder, invoiceOrder, updateStock, addInventorySku, addFormInfo, addStock, setStock, gridRow } from "./os.js";
 
 const supa = createClient(Deno.env.get("SUPABASE_URL")!, serviceKey());
@@ -107,6 +107,16 @@ async function doSync() {
     const { data, error } = await supa.from("dropship_jobs").upsert(rows, { onConflict: "order_id", ignoreDuplicates: true }).select("order_id");
     if (error) throw new Error("insert: " + error.message);
     inserted = data?.length ?? 0;
+  }
+  // Record what ship method each new order asked for (signature / faster service); labels read it from here.
+  const { data: need } = await supa.from("dropship_jobs").select("order_id, detail").eq("status", "new").is("detail->requested_method", null).limit(60);
+  if (need?.length) {
+    await withClient(async (c) => {
+      for (const j of need) {
+        const m = parseRequestedMethod(await c.get(`gotoOrderDetail.do?Hub_PO=${j.order_id}`));
+        if (m) await supa.from("dropship_jobs").update({ detail: { ...(j.detail ?? {}), requested_method: m } }).eq("order_id", j.order_id);
+      }
+    });
   }
   await setStatus({ last_sync: new Date().toISOString(), session_ok: true, message: `${orders.length} open on OrderStream, ${inserted} new${intake.downloaded.length ? `, downloaded ${intake.downloaded.length} packing slip(s)` : ""}`, needs_login: false });
   return { seen: orders.length, inserted, packingSlips: intake.downloaded.length };

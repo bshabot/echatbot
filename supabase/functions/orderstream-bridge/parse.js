@@ -17,6 +17,12 @@ export function parseShipTo(segment) {
   return { name: name || '', lines: rest, city, state: m[1], zip: m[2], country: 'US', raw: t };
 }
 
+// Order detail page: the ship method the Signet order requested, e.g. "UPS Ground, Signature Required".
+export function parseRequestedMethod(html) {
+  const t = clean(cheerio.load(html)('body').text());
+  return (t.match(/Shipping Method\s*(.+?)\s*Customer Order Number/i) || [])[1]?.trim() || null;
+}
+
 export function parseQuickShip(html) {
   if (NO_ORDERS.test(html) && !/handleOrderRealmFormSubmission/.test(html)) return [];
   const $ = cheerio.load(html);

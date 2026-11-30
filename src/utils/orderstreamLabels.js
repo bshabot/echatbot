@@ -66,6 +66,18 @@ export function customerShipTo(job) {
   };
 }
 
+// The ship method the Signet order asked for (stored by the bridge in detail.requested_method).
+// Anything we cannot map exactly is refused: never guess a service or drop a signature.
+export function requestedService(job) {
+  const raw = String(job.detail?.requested_method || "").trim();
+  if (!raw) throw new Error(`PO ${job.po_number}: requested ship method not loaded yet. Run a sync and try again.`);
+  const sig = /,\s*signature required$/i.test(raw);
+  const base = raw.replace(/,\s*signature required$/i, "").trim().toLowerCase();
+  const code = { "ups ground": "03", "ups next day air saver": "13", "ups next day air": "01" }[base];
+  if (!code) throw new Error(`PO ${job.po_number}: ship method "${raw}" is not one we can label automatically. Make this label by hand.`);
+  return { service: code, signature: sig, raw };
+}
+
 const norm = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 // Same recipient name AND same street address / city / state / ZIP5 (case, spacing and punctuation ignored).
 export const mergeKey = (j) => {
@@ -73,7 +85,10 @@ export const mergeKey = (j) => {
   if (!s.name || !(s.lines || []).length || !s.zip) return "";
   return [s.name, (s.lines || []).join(" "), s.city, s.state, String(s.zip).slice(0, 5)].map(norm).join("|");
 };
-const groupKey = (j) => mergeKey(j) || `solo-${j.order_id}`;
+const groupKey = (j) => {
+  const r = requestedService(j); // orders asking for different service/signature never share a box
+  return (mergeKey(j) || `solo-${j.order_id}`) + `#${r.service}${r.signature ? "S" : ""}`;
+};
 
 // "B2742R-GP/9" -> "9", "B2744R-GP/7-DS" -> "7"
 export const ringSizeOf = (sku) => (String(sku || "").match(/\/(\d+(?:\.\d+)?)/) || [])[1] || "";
@@ -90,7 +105,8 @@ export function planBoxes(jobs) {
   return [...groups.values()].map((js) => {
     const items = js.flatMap((j) => (j.items || []).map((i) => ({ ...i, po: j.po_number })));
     const pos = [...new Set(js.map((j) => j.po_number))].sort();
-    return { jobs: js, shipTo: customerShipTo(js[0]), items, pos, ...packagingFor(items) };
+    const { service, signature } = requestedService(js[0]);
+    return { jobs: js, shipTo: customerShipTo(js[0]), items, pos, service, signature, ...packagingFor(items) };
   });
 }
 
@@ -138,7 +154,7 @@ const upsBox = (box, idx) => ({
 export async function sandboxCheck(supabase, plan, service = "03") {
   for (const [idx, box] of plan.entries()) {
     try {
-      await createUpsLabels(supabase, { boxes: [upsBox(box, idx)], service, test: true, shipToPreset: "zales_customer", customerShipTo: box.shipTo });
+      await createUpsLabels(supabase, { boxes: [upsBox(box, idx)], service: box.service || service, signature: !!box.signature, test: true, shipToPreset: "zales_customer", customerShipTo: box.shipTo });
     } catch (e) {
       throw new Error(`Sandbox failed for PO ${box.pos.join(", ")}: ${e.message}`);
     }
@@ -166,7 +182,8 @@ export async function createOrderLabels(supabase, plan, { test = true, service =
   for (const [idx, box] of plan.entries()) {
     const res = await createUpsLabels(supabase, {
       boxes: [upsBox(box, idx)],
-      service,
+      service: box.service || service, // what the order asked for wins over the page's service picker
+      signature: !!box.signature,
       test,
       shipToPreset: "zales_customer",
       customerShipTo: box.shipTo,
@@ -177,7 +194,7 @@ export async function createOrderLabels(supabase, plan, { test = true, service =
       for (const j of box.jobs) {
         const { error } = await supabase
           .from("dropship_jobs")
-          .update({ status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(service), error: null, updated_at: new Date().toISOString() })
+          .update({ status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(box.service || service), error: null, updated_at: new Date().toISOString() })
           .eq("order_id", j.order_id)
           .in("status", ["new", "error"]);
         if (error) jobUpdateErrors.push(`${j.order_id}: ${error.message}`);

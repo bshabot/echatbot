@@ -181,8 +181,10 @@ function validateZalesCustomer(body: any) {
   if (!CUSTOMER_SERVICES.includes(service)) {
     throw new Error(`service ${service} is not allowed for zales_customer (use 03 Ground, 13 Next Day Air Saver or 01 Next Day Air)`);
   }
-  if (body.noSignature !== undefined || body.signature !== undefined) {
-    throw new Error("signature options are not allowed for zales_customer (no signature on residential)");
+  // Default is no signature on residential. The only allowed override is signature:true, which the PLM sends when the
+  // Signet order itself says "Signature Required" (regular signature, DCISType 2; adult signature stays disallowed).
+  if (body.noSignature !== undefined || (body.signature !== undefined && typeof body.signature !== "boolean")) {
+    throw new Error("only signature:true is allowed for zales_customer (set when the order requests Signature Required)");
   }
   const c = body.customerShipTo;
   if (!c?.name || !c?.address1 || !c?.city || !c?.state || !c?.zip) {
@@ -295,7 +297,7 @@ async function createShipment(body: any) {
   if (boxes.length > 20) throw new Error("UPS caps one shipment at 20 packages — split the batch");
   const service = String(body.service || (preset.customer ? "03" : "02"));
   // signature: presets decide the default, body.noSignature can force it off.
-  const noSignature = body.noSignature === true ? true : !!preset.noSignature;
+  const noSignature = body.signature === true && presetName === "zales_customer" ? false : (body.noSignature === true ? true : !!preset.noSignature);
 
   for (const b of boxes) {
     const w = num(b.weightLbs, 20);
