@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from "react";
 import usePersistedState from "../../Hooks/usePersistedState";
 import { sum, DEDUCTION_LABEL } from "../../utils/signetAp";
-import { disputedSubtitle, filterDeductions, fmtMd, fmtMdy, forText, groupByPoType, isInQb, lineItemRows, markDoneConfirm, pruneSelection, repaymentLine, repaymentsComing, repaymentsSubtitle, selectionState, toggleItems } from "../../utils/signetApView";
+import { closedInfo, disputedSubtitle, filterDeductions, fmtMd, fmtMdy, forText, groupByPoType, isInQb, lineItemRows, markDoneConfirm, pruneSelection, qbLineInfo, repaymentLine, repaymentsComing, repaymentsSubtitle, selectionState, toggleItems } from "../../utils/signetApView";
 import { repaymentEligibility } from "../../utils/signetQbPost";
 import QbPostDialog from "./QbPostDialog";
 import QbMemoDialog from "./QbMemoDialog";
@@ -11,7 +11,7 @@ const SUBS = ["new", "disputed", "done"];
 const DONE_LABEL = { repaid: "Closed · repaid", added_to_qb: "Closed · added to QB", history: "Closed · old, repaid", manual: "Closed · marked done" };
 const doneLabel = (d) => DONE_LABEL[d.done_reason || "manual"] || d.done_reason; // done_reason is empty when a person marked it done
 const comingOf = (d) => d.status !== "done" && !!d.repayment_vim_invoice;
-const gridOf = (sel) => (sel ? "grid grid-cols-[28px_190px_150px_110px_80px_minmax(0,1fr)_250px] gap-4" : "grid grid-cols-[190px_150px_110px_80px_minmax(0,1fr)_250px] gap-4");
+const gridOf = (sel) => (sel ? "grid grid-cols-[28px_190px_150px_110px_80px_minmax(220px,1fr)_250px] gap-4" : "grid grid-cols-[190px_150px_110px_80px_minmax(220px,1fr)_250px] gap-4");
 const Check = ({ state, onChange, label }) => <input type="checkbox" aria-label={label} checked={state === "all"} ref={(el) => { if (el) el.indeterminate = state === "some"; }} onChange={onChange} className="h-4 w-4" />;
 const stop = (e) => e.stopPropagation();
 const OFF_TIP = "Turn on the QuickBooks integration in Settings first";
@@ -36,7 +36,7 @@ function Detail({ d, rowsByVim, dedByVim, qbEnabled, onRepay, onDispute, onUndis
       <Item k="Charged before">{before ? `${before.reference} (${money(before.amount)})` : d.charged_before_of}</Item>
       <Item k="Status">{d.status}{d.status === "done" ? ` (${doneLabel(d)})` : ""}{d.status !== "new" && <><br />{d.status === "done" ? <button onClick={() => onDispute([d])} className={`${btnDanger} !min-h-[36px] !px-3`} title="We are contesting this back to Signet">Dispute</button> : <button onClick={() => onUndispute([d])} className={`${btnOutline} !min-h-[36px] !px-3`}>Back to New</button>}</>}</Item>
       <Item k="Follow up">{d.follow_up_date}</Item>
-      <Item k="QuickBooks credit memo">{d.qb_cm_ref ? <Chip tone="green" title={d.qb_posted_at ? `Added ${d.qb_posted_at.slice(0, 10)} by ${d.qb_posted_by || "?"}` : ""}>In QuickBooks {d.qb_cm_ref}</Chip> : ""}{d.qb_cm_ref && <><br /><button disabled={!qbEnabled} title={qbEnabled ? "Change the memo (and description) of this credit memo in QuickBooks" : OFF_TIP} onClick={() => onEditMemo(d)} className={`${btnOutline} !min-h-[36px] !px-3`}>Edit memo in QB</button></>}</Item>
+      <Item k="QuickBooks credit memo">{d.qb_cm_ref ? <span title={d.qb_posted_at ? `Added ${d.qb_posted_at.slice(0, 10)} by ${d.qb_posted_by || "?"}` : ""}>{d.qb_cm_ref}</span> : ""}{d.qb_cm_ref && <><br /><button disabled={!qbEnabled} title={qbEnabled ? "Change the memo (and description) of this credit memo in QuickBooks" : OFF_TIP} onClick={() => onEditMemo(d)} className={`${btnOutline} !min-h-[36px] !px-3`}>Edit memo in QB</button></>}</Item>
       <Item k="QuickBooks repayment">{d.qb_repayment_ref ? <Chip tone="green">Repayment added to QB {d.qb_repayment_ref}</Chip> : repayBtn(d, rp, qbEnabled, onRepay)}</Item>
     </div>
   );
@@ -67,25 +67,23 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qb
   const single = g.count === 1;
   const latest = g.items.map((d) => rowsByVim.get(d.vim_invoice)?.posting_date).filter(Boolean).sort().pop();
   const memo = g.items.map((d) => d.note).find(Boolean) || "";
-  // Closed label; for repaid items add the date Signet paid the RP line back.
-  const repaidOn = g.items.map((d) => rowsByVim.get(d.repayment_vim_invoice)?.payment_date).filter(Boolean).sort().pop();
-  const inQbRefs = g.items.map((d) => d.qb_cm_ref).filter(Boolean), allInQb = g.items.every(isInQb);
+  // Closed chip says just "Closed"; why (and the repayment date) is in its tooltip and in the row detail.
+  const closed = closedInfo(g.items, (d) => rowsByVim.get(d.repayment_vim_invoice)?.payment_date);
+  const qbLine = qbLineInfo(g.items), allInQb = g.items.every(isInQb);
   const fors = [...new Set(g.items.map(forText))];
-  const done = [...new Set(g.items.map(doneLabel).filter(Boolean))].join(", ") + (repaidOn && g.items.some((d) => d.done_reason === "repaid") ? ` ${fmtMd(repaidOn)}` : "");
   return (
     <div className={rowCls}>
       <div onClick={() => setOpen(!open)} className={`${gridOf(selectable)} cursor-pointer items-center py-2.5 text-sm hover:bg-gray-50`}>
         {selectable && <span onClick={stop}><Check state={selectionState(selected, g.items)} onChange={() => onToggle(g.items)} label={`Select ${single ? g.items[0].reference : `${g.count} lines`}`} /></span>}
         <span className="flex flex-col gap-1"><span className="font-medium">{DEDUCTION_LABEL[g.type]}</span><span className="text-xs text-[#4b5563]" title="Why it was charged, read from the Signet reference">{fors.length === 1 ? fors[0] : "Several reasons, open to see each"}</span><Flags items={g.items} dedByVim={dedByVim} />{sub !== "done" && repaymentLine(g.items) && <span className="text-xs text-[#4b5563]">{repaymentLine(g.items)}</span>}</span>
-        <span className="flex flex-col gap-0.5"><span>{g.po || "No PO"}</span><span className="text-xs text-[#4b5563]">{single ? g.items[0].reference : `${g.count} lines`}</span></span>
+        <span className="flex flex-col gap-0.5"><span>{g.po || "No PO"}</span><span className="text-xs text-[#4b5563]">{single ? g.items[0].reference : `${g.count} lines`}</span>
+          {qbLine && <span className="flex items-center gap-1 text-xs text-[#4b5563]" title={qbLine.title}>{qbLine.text}{single && <button disabled={!qbEnabled} onClick={(e) => { stop(e); onEditMemo(g.items[0]); }} aria-label="Edit memo in QB" title="Edit memo in QB" className="px-1 text-sm leading-none disabled:opacity-40">&#9998;</button>}</span>}</span>
         <span className="text-right tabular-nums">{money(g.total)}</span>
         <span className="text-[#4b5563]">{fmtMd(latest)}</span>
         <span onClick={stop}><MemoBox value={memo} onSave={(v) => onNote(g.items, v)} /></span>
-        <span className="flex justify-end gap-2" onClick={stop}>
-          {sub === "done" ? <><Chip tone="green" title="Signet repaid this charge. The original chargeback is closed.">{"✓ "}{done}</Chip>{g.items.some((d) => d.qb_cm_ref) && <Chip tone="green" title="Credit memo in QuickBooks">In QuickBooks {g.items.map((d) => d.qb_cm_ref).filter(Boolean).join(", ")}</Chip>}{single && g.items[0].qb_cm_ref && <button disabled={!qbEnabled} onClick={() => onEditMemo(g.items[0])} aria-label="Edit memo in QB" title="Edit memo in QB" className="px-1 text-base disabled:opacity-40">&#9998;</button>}<button onClick={() => onDispute(g.items)} className={btnDanger} title="We are contesting this back to Signet. It moves to Disputed.">Dispute</button></> : (
+        <span className="flex min-w-0 flex-wrap items-center justify-end gap-2" onClick={stop}>
+          {sub === "done" ? <><Chip tone="green" title={closed.title}>{"✓ "}{closed.text}</Chip><button onClick={() => onDispute(g.items)} className={btnDanger} title="We are contesting this back to Signet. It moves to Disputed.">Dispute</button></> : (
             <>
-              {inQbRefs.length > 0 && <Chip tone="green" title={`Credit memo in QuickBooks: ${inQbRefs.join(", ")}`}>In QuickBooks {inQbRefs.length === 1 && single ? inQbRefs[0] : `${inQbRefs.length} of ${g.count}`}</Chip>}
-              {single && inQbRefs.length === 1 && <button disabled={!qbEnabled} onClick={() => onEditMemo(g.items[0])} aria-label="Edit memo in QB" title="Edit memo in QB" className="px-1 text-base disabled:opacity-40">&#9998;</button>}
               {!allInQb && <span title={qbEnabled ? "Preview, then create one credit memo per chargeback in QuickBooks" : OFF_TIP} className="inline-block"><button disabled={!qbEnabled} onClick={() => onAdd(g.items)} className={`${btnPrimary} px-4 disabled:cursor-not-allowed disabled:opacity-40`}>Add to QB</button></span>}
               {sub === "new" && <button onClick={() => onDispute(g.items)} className={btnDanger}>Dispute</button>}
               {sub === "disputed" && <button onClick={() => onUndispute(g.items)} className={btnOutline} title="Take the dispute back: the chargeback returns to New">Back to New</button>}
@@ -180,7 +178,7 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
         </div>
       )}
       <div className="overflow-x-auto">
-        <div className="min-w-[1000px]">
+        <div className="min-w-[1150px]">
           <div className={`${gridOf(selectable)} ${headCls}`}>{selectable && <Check state={selectionState(selection, listItems)} onChange={() => onToggle(listItems)} label="Select all shown" />}<span>Type / for</span><span>PO</span><span className="text-right">Amount</span><span>Date</span><span>Memo</span><span /></div>
           {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onUndispute={onUndispute} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} onEditMemo={setMemoDlg} />)}
           {!list.length && <div className="py-8 text-center text-gray-400">{filtered ? "No chargebacks match this search." : sub === "new" ? "Nothing new. Everything is handled." : "Nothing here."}</div>}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { derivePaymentRuns, buildRunView, buildUpcoming, buildInvoiceIssues, qbInvoicesFrom, deriveDeductions, appliedGap } from "../src/utils/signetAp.js";
 import {
   fmtMd, fmtMdy, fmtDowMd, updatedText, firstName, runSentence, buildRunSummary, comingUpLines, groupByPoType, groupIssues, disputedSubtitle, lineItemRows, repaymentsComing, repaymentsSubtitle, repaymentsComingGroups, repaymentLine, hiddenRepaymentsAll, hiddenText,
-  forText, searchText, matchesSearch, filterDeductions, notInQbCount, markDoneConfirm, toggleItems, selectionState, pruneSelection, isInQb, statusChange,
+  forText, searchText, matchesSearch, filterDeductions, notInQbCount, markDoneConfirm, toggleItems, selectionState, pruneSelection, isInQb, statusChange, closedInfo, qbLineInfo,
 } from "../src/utils/signetApView.js";
 
 let seq = 5000;
@@ -278,4 +278,23 @@ test("statusChange: dispute from New, Done (any reason) and back to New; QB fiel
   assert.deepEqual(b.patch, { status: "new", done_reason: null });
   assert.equal(b.log.to_value, "new (dispute withdrawn)");
   assert.throws(() => statusChange({ status: "new" }, "done"));
+});
+
+test("closedInfo: chip says only Closed; reasons (and the repayment date) are in the tooltip", () => {
+  assert.deepEqual(closedInfo([{ done_reason: "repaid" }], () => "2026-11-10"), { text: "Closed", title: "Signet repaid this charge on 11/10/26" });
+  assert.equal(closedInfo([{ done_reason: "repaid" }], () => "").title, "Signet repaid this charge");
+  assert.equal(closedInfo([{ done_reason: "added_to_qb" }]).title, "Added to QuickBooks");
+  assert.equal(closedInfo([{ done_reason: null }]).title, "Marked done by hand");
+  assert.equal(closedInfo([{ done_reason: "history" }]).title, "Old chargeback, repaid");
+  assert.equal(closedInfo([{ done_reason: "repaid" }, { done_reason: "repaid" }, { done_reason: null }], () => "2026-11-10").title, "Signet repaid this charge on 11/10/26; Marked done by hand");
+});
+
+test("qbLineInfo: QB number under the Signet number", () => {
+  assert.equal(qbLineInfo([{ reference: "CB1" }]), null);
+  assert.equal(qbLineInfo([{ qb_cm_ref: "CB01546382" }]).text, "QB: CB01546382");
+  assert.equal(qbLineInfo([{ reference: "LP156489SKU1", qb_cm_ref: "LP156489-1" }]).text, "QB: LP156489-1");
+  assert.equal(qbLineInfo([{ qb_cm_ref: "A" }, { qb_cm_ref: "B" }, { qb_cm_ref: "C" }]).text, "QB: A +2");
+  assert.equal(qbLineInfo([{ qb_cm_ref: "A" }, { qb_cm_ref: "B" }, {}]).text, "QB: A +1 (2 of 3 in QB)");
+  assert.equal(qbLineInfo([{ qb_cm_ref: "A" }, {}]).text, "QB: A (1 of 2 in QB)");
+  assert.deepEqual(qbLineInfo([{ qb_cm_ref: "A" }, { qb_cm_ref: "B" }]).refs, ["A", "B"]);
 });

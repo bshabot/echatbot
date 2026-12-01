@@ -312,3 +312,34 @@ export function statusChange(item, to) {
   if (to === "new") return { patch: { status: "new", done_reason: null }, log: { from_value: from, to_value: "new (dispute withdrawn)" } };
   throw new Error(`Unknown status ${to}`);
 }
+
+// ── row labels: Closed chip + "QB: number" line ─────────────────────────────
+const CLOSED_WHY = { repaid: "Signet repaid this charge", added_to_qb: "Added to QuickBooks", history: "Old chargeback, repaid", manual: "Marked done by hand" };
+/**
+ * The status chip on a Done row: always the short text "Closed"; the reason(s) go in the tooltip.
+ * paidOn(d) -> the date Signet paid the RP line (YYYY-MM-DD) so "repaid" names its date.
+ * -> { text, title }
+ */
+export function closedInfo(items, paidOn = () => "") {
+  const why = [];
+  for (const d of items) {
+    const base = CLOSED_WHY[d.done_reason || "manual"] || String(d.done_reason);
+    const date = d.done_reason === "repaid" ? fmtMdy(paidOn(d)) : "";
+    const t = date ? `${base} on ${date}` : base;
+    if (!why.includes(t)) why.push(t);
+  }
+  return { text: "Closed", title: why.join("; ") };
+}
+
+/** The "QB: <number>" line under the Signet number. null when nothing is in QuickBooks; partial groups say "(2 of 3 in QB)". */
+export function qbLineInfo(items) {
+  const refs = [...new Set(items.map((d) => d.qb_cm_ref).filter(Boolean))];
+  if (!refs.length) return null;
+  const partial = items.length > 1 && items.filter((d) => d.qb_cm_ref || d.qb_txn_id).length < items.length;
+  const inQb = items.filter((d) => d.qb_cm_ref || d.qb_txn_id).length;
+  return {
+    text: `QB: ${refs[0]}${refs.length > 1 ? ` +${refs.length - 1}` : ""}${partial ? ` (${inQb} of ${items.length} in QB)` : ""}`,
+    title: `Credit memo${refs.length > 1 ? "s" : ""} in QuickBooks: ${refs.join(", ")}`,
+    refs,
+  };
+}
