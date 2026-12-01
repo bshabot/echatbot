@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { derivePaymentRuns, buildRunView, buildUpcoming, buildInvoiceIssues, qbInvoicesFrom, deriveDeductions, appliedGap } from "../src/utils/signetAp.js";
 import {
   fmtMd, fmtMdy, fmtDowMd, updatedText, firstName, runSentence, buildRunSummary, comingUpLines, groupByPoType, groupIssues, disputedSubtitle, lineItemRows, repaymentsComing, repaymentsSubtitle, repaymentsComingGroups, repaymentLine, hiddenRepaymentsAll, hiddenText,
-  forText, searchText, matchesSearch, filterDeductions, notInQbCount, markDoneConfirm, toggleItems, selectionState, pruneSelection, isInQb,
+  forText, searchText, matchesSearch, filterDeductions, notInQbCount, markDoneConfirm, toggleItems, selectionState, pruneSelection, isInQb, statusChange,
 } from "../src/utils/signetApView.js";
 
 let seq = 5000;
@@ -262,4 +262,20 @@ test("mark done confirm counts rows not in QuickBooks", () => {
   assert.deepEqual(markDoneConfirm([inQb, viaTxn]), { needsConfirm: false, message: "" });
   assert.equal(markDoneConfirm([inQb, no1, no2]).message, "2 of these are not in QuickBooks yet. Mark done anyway?");
   assert.equal(markDoneConfirm([no1]).message, "1 of these is not in QuickBooks yet. Mark done anyway?");
+});
+
+test("statusChange: dispute from New, Done (any reason) and back to New; QB fields untouched", () => {
+  const dn = { status: "done", done_reason: "repaid", qb_cm_ref: "CB1", qb_txn_id: "T" };
+  const a = statusChange(dn, "disputed");
+  assert.deepEqual(a.patch, { status: "disputed", done_reason: null });
+  assert.equal(a.log.from_value, "done (repaid)");
+  assert.equal(a.log.to_value, "disputed");
+  assert.ok(!("qb_cm_ref" in a.patch) && !("qb_txn_id" in a.patch));
+  assert.equal(statusChange({ status: "done", done_reason: null }, "disputed").log.from_value, "done (marked done)");
+  assert.equal(statusChange({ status: "done", done_reason: "added_to_qb" }, "disputed").log.from_value, "done (added to QB)");
+  assert.equal(statusChange({ status: "new" }, "disputed").log.from_value, "new");
+  const b = statusChange({ status: "disputed" }, "new");
+  assert.deepEqual(b.patch, { status: "new", done_reason: null });
+  assert.equal(b.log.to_value, "new (dispute withdrawn)");
+  assert.throws(() => statusChange({ status: "new" }, "done"));
 });

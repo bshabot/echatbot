@@ -428,3 +428,12 @@ test("QB window never reaches before DATA_START", () => {
   assert.equal(qbWindowStart("2026-02-10", 150), "2026-01-01");
   assert.equal(qbWindowStart("2026-11-23", 150), "2026-06-26");
 });
+
+test("a later upload never flips a Disputed or Done row; only New closes on repayment", () => {
+  const base = { vim_invoice: "1", type: "price_variance", reference: "CB1", po_number: null, sku: null, line: null, amount: 5, repayment_vim_invoice: "2", repayment_due_date: null, charged_before_of: null, linked_invoice: null, repaid: true, initial_status: "done", initial_done_reason: "repaid" };
+  const ex = (status) => ({ ...base, status, done_reason: null });
+  assert.equal(planDeductionWrites([base], [ex("new")]).repaid.length, 1);
+  assert.equal(planDeductionWrites([base], [ex("disputed")]).repaid.length, 0);
+  assert.equal(planDeductionWrites([base], [ex("done")]).repaid.length, 0);
+  assert.equal(planDeductionWrites([base], [ex("disputed")]).logs.length, 0);
+});

@@ -299,3 +299,16 @@ export function pruneSelection(selected, visibleItems) {
   const next = new Set([...selected].filter((v) => ok.has(v)));
   return next.size === selected.size ? selected : next;
 }
+
+const DONE_WHY = { repaid: "repaid", added_to_qb: "added to QB", history: "old, repaid" };
+/**
+ * A status change a person makes on a chargeback: { patch, log } (log = from_value / to_value for signet_deduction_log).
+ * to: "disputed" (from New, Disputed or Done: "we are contesting this back to Signet") | "new" (take a dispute back).
+ * The QuickBooks fields are never touched. done_reason is cleared because the row is no longer closed.
+ */
+export function statusChange(item, to) {
+  const from = item.status === "done" ? `done (${item.done_reason ? DONE_WHY[item.done_reason] || item.done_reason : "marked done"})` : item.status;
+  if (to === "disputed") return { patch: { status: "disputed", done_reason: null }, log: { from_value: from, to_value: "disputed" } };
+  if (to === "new") return { patch: { status: "new", done_reason: null }, log: { from_value: from, to_value: "new (dispute withdrawn)" } };
+  throw new Error(`Unknown status ${to}`);
+}

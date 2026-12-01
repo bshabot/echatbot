@@ -15,7 +15,7 @@ const Check = ({ state, onChange, label }) => <input type="checkbox" aria-label=
 const stop = (e) => e.stopPropagation();
 const OFF_TIP = "Turn on the QuickBooks integration in Settings first";
 
-function Detail({ d, rowsByVim, dedByVim, qbEnabled, onRepay }) {
+function Detail({ d, rowsByVim, dedByVim, qbEnabled, onRepay, onDispute, onUndispute }) {
   const row = rowsByVim.get(d.vim_invoice), rp = d.repayment_vim_invoice ? rowsByVim.get(d.repayment_vim_invoice) : null;
   const inv = d.linked_invoice ? [...rowsByVim.values()].find((r) => r.vendor_invoice === d.linked_invoice && r.type !== "CREDIT") : null;
   const before = d.charged_before_of ? dedByVim.get(d.charged_before_of) : null;
@@ -33,7 +33,7 @@ function Detail({ d, rowsByVim, dedByVim, qbEnabled, onRepay }) {
       <Item k="Related invoice">{inv ? `${inv.vendor_invoice}: Signet ${money(inv.amount)}` : d.linked_invoice}</Item>
       <Item k="Repayment">{rp ? <>{rp.vendor_invoice}<br />{money(rp.amount)} · {rp.status === "PAID" ? `paid ${fmtMdy(rp.payment_date) || "(date missing)"}` : `${rp.status || "pending"}, due ${fmtMdy(rp.net_due_date) || "?"}`}</> : d.repayment_vim_invoice ? "RP line not in saved data" : ""}</Item>
       <Item k="Charged before">{before ? `${before.reference} (${money(before.amount)})` : d.charged_before_of}</Item>
-      <Item k="Status">{d.status}{d.status === "done" ? ` (${doneLabel(d)})` : ""}</Item>
+      <Item k="Status">{d.status}{d.status === "done" ? ` (${doneLabel(d)})` : ""}{d.status !== "new" && <><br />{d.status === "done" ? <button onClick={() => onDispute([d])} className={`${btnDanger} !min-h-[36px] !px-3`} title="We are contesting this back to Signet">Dispute</button> : <button onClick={() => onUndispute([d])} className={`${btnOutline} !min-h-[36px] !px-3`}>Back to New</button>}</>}</Item>
       <Item k="Follow up">{d.follow_up_date}</Item>
       <Item k="QuickBooks credit memo">{d.qb_cm_ref ? <Chip tone="green" title={d.qb_posted_at ? `Added ${d.qb_posted_at.slice(0, 10)} by ${d.qb_posted_by || "?"}` : ""}>In QuickBooks {d.qb_cm_ref}</Chip> : ""}</Item>
       <Item k="QuickBooks repayment">{d.qb_repayment_ref ? <Chip tone="green">Repayment added to QB {d.qb_repayment_ref}</Chip> : repayBtn(d, rp, qbEnabled, onRepay)}</Item>
@@ -60,7 +60,7 @@ function Flags({ items, dedByVim }) {
   );
 }
 
-function Group({ g, sub, rowsByVim, dedByVim, onDispute, onNote, qbEnabled, onAdd, onRepay, selectable, selected, onToggle }) {
+function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qbEnabled, onAdd, onRepay, selectable, selected, onToggle }) {
   const [open, setOpen] = useState(false);
   const [det, setDet] = useState(null);
   const single = g.count === 1;
@@ -81,11 +81,12 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onNote, qbEnabled, onAd
         <span className="text-[#4b5563]">{fmtMd(latest)}</span>
         <span onClick={stop}><MemoBox value={memo} onSave={(v) => onNote(g.items, v)} /></span>
         <span className="flex justify-end gap-2" onClick={stop}>
-          {sub === "done" ? <><Chip tone="green" title="Signet repaid this charge. The original chargeback is closed.">{"✓ "}{done}</Chip>{g.items.some((d) => d.qb_cm_ref) && <Chip tone="green" title="Credit memo in QuickBooks">In QuickBooks {g.items.map((d) => d.qb_cm_ref).filter(Boolean).join(", ")}</Chip>}</> : (
+          {sub === "done" ? <><Chip tone="green" title="Signet repaid this charge. The original chargeback is closed.">{"✓ "}{done}</Chip>{g.items.some((d) => d.qb_cm_ref) && <Chip tone="green" title="Credit memo in QuickBooks">In QuickBooks {g.items.map((d) => d.qb_cm_ref).filter(Boolean).join(", ")}</Chip>}<button onClick={() => onDispute(g.items)} className={btnDanger} title="We are contesting this back to Signet. It moves to Disputed.">Dispute</button></> : (
             <>
               {inQbRefs.length > 0 && <Chip tone="green" title={`Credit memo in QuickBooks: ${inQbRefs.join(", ")}`}>In QuickBooks {inQbRefs.length === 1 && single ? inQbRefs[0] : `${inQbRefs.length} of ${g.count}`}</Chip>}
               {!allInQb && <span title={qbEnabled ? "Preview, then create one credit memo per chargeback in QuickBooks" : OFF_TIP} className="inline-block"><button disabled={!qbEnabled} onClick={() => onAdd(g.items)} className={`${btnPrimary} px-4 disabled:cursor-not-allowed disabled:opacity-40`}>Add to QB</button></span>}
               {sub === "new" && <button onClick={() => onDispute(g.items)} className={btnDanger}>Dispute</button>}
+              {sub === "disputed" && <button onClick={() => onUndispute(g.items)} className={btnOutline} title="Take the dispute back: the chargeback returns to New">Back to New</button>}
             </>
           )}
         </span>
@@ -100,7 +101,7 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onNote, qbEnabled, onAd
                   <span className="text-[#4b5563]">{fmtMd(rowsByVim.get(d.vim_invoice)?.posting_date)}</span><Flags items={[d]} dedByVim={dedByVim} />
                 </div>
               )}
-              {(single || det === d.vim_invoice) && <Detail d={d} rowsByVim={rowsByVim} dedByVim={dedByVim} qbEnabled={qbEnabled} onRepay={onRepay} />}
+              {(single || det === d.vim_invoice) && <Detail d={d} rowsByVim={rowsByVim} dedByVim={dedByVim} qbEnabled={qbEnabled} onRepay={onRepay} onDispute={onDispute} onUndispute={onUndispute} />}
             </Fragment>
           ))}
         </div>
@@ -109,7 +110,7 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onNote, qbEnabled, onAd
   );
 }
 
-export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onNote, onMarkDone, qbEnabled = false, onQbPreview, onQbCreate, view = "grouped", onView }) {
+export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUndispute, onNote, onMarkDone, qbEnabled = false, onQbPreview, onQbCreate, view = "grouped", onView }) {
   const [sub, setSub] = usePersistedState("signetap.cb.sub", "new", (v) => SUBS.includes(v));
   const [q, setQ] = useState("");
   const [limit, setLimit] = useState(150);
@@ -160,6 +161,8 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onNot
         <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#d1d5db] bg-[#f9fafb] px-4 py-2 text-sm">
           <span className="font-semibold">{selected.length} selected</span>
           <button onClick={askMarkDone} className={btnOutline}>Mark done</button>
+          {sub === "new" && <button onClick={async () => { await onDispute(selected); setSel(new Set()); }} className={btnDanger}>Dispute</button>}
+          {sub === "disputed" && <button onClick={async () => { await onUndispute(selected); setSel(new Set()); }} className={btnOutline}>Back to New</button>}
           <span title={qbEnabled ? "Preview, then create one credit memo per selected chargeback that is not in QuickBooks yet" : OFF_TIP} className="inline-block">
             <button disabled={!qbEnabled || selected.every(isInQb)} onClick={() => addCm(selected)} className={`${btnPrimary} px-4 disabled:cursor-not-allowed disabled:opacity-40`}>Add to QB</button>
           </span>
@@ -176,7 +179,7 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onNot
       <div className="overflow-x-auto">
         <div className="min-w-[1000px]">
           <div className={`${gridOf(selectable)} ${headCls}`}>{selectable && <Check state={selectionState(selection, listItems)} onChange={() => onToggle(listItems)} label="Select all shown" />}<span>Type / for</span><span>PO</span><span className="text-right">Amount</span><span>Date</span><span>Memo</span><span /></div>
-          {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} />)}
+          {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onUndispute={onUndispute} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} />)}
           {!list.length && <div className="py-8 text-center text-gray-400">{filtered ? "No chargebacks match this search." : sub === "new" ? "Nothing new. Everything is handled." : "Nothing here."}</div>}
           {list.length > limit && <button onClick={() => setLimit(limit + 150)} className="mt-2 min-h-[44px] text-sm text-[#1d4ed8] underline">Show more ({list.length - limit} more rows)</button>}
         </div>

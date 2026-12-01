@@ -317,7 +317,9 @@ export function planDeductionWrites(derived, existing, { notes = {}, now = new D
     if (DED_DERIVED.some((f) => !same(e[f], d[f]))) {
       plan.updates.push({ vim_invoice: d.vim_invoice, ...Object.fromEntries(DED_DERIVED.map((f) => [f, d[f] ?? null])), updated_at: now });
     }
-    if (d.repaid && e.status !== "done") {
+    // Only a New row closes itself when Signet pays the RP line. A Disputed row (including one disputed after it was
+    // closed) stays Disputed: the repayment is visible on the row, and a person decides. A Done row is already closed.
+    if (d.repaid && e.status === "new") {
       plan.repaid.push({ vim_invoice: d.vim_invoice, status: "done", done_reason: "repaid", updated_at: now });
       plan.logs.push({ vim_invoice: d.vim_invoice, who: "system", from_value: e.status, to_value: "done (repaid)", at: now });
     }
