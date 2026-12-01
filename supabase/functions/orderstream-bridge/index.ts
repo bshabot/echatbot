@@ -143,7 +143,12 @@ async function doRun(limit = 5) {
           response_location: c.audit.post?.location, response_excerpt: c.audit.post?.excerpt, ...extra });
         c.audit.post = null;
         try {
-          const r: any = await (step === "ship" ? shipOrder : step === "invoice" ? invoiceOrder : updateStock)(c, job, { dry: false, onPlan: (p: unknown) => supa.from("dropship_jobs").update({ stock_plan: p }).eq("order_id", job.order_id) });
+          let upsPkg: any = null;
+          if (step === "ship" && job.tracking) {
+            const { data: u } = await supa.from("ups_tracking_status").select("raw").eq("tracking", job.tracking).maybeSingle();
+            upsPkg = u?.raw ?? null;
+          }
+          const r: any = await (step === "ship" ? shipOrder : step === "invoice" ? invoiceOrder : updateStock)(c, job, { dry: false, ups: upsPkg, onPlan: (p: unknown) => supa.from("dropship_jobs").update({ stock_plan: p }).eq("order_id", job.order_id) });
           await log(r.skipped ? "skipped" : "ok", { invoice_number: r.invoice_number });
           if (r.skipped && step === "invoice") {
             // Maybe it was already invoiced by hand: read the invoice off the order page and record it.
@@ -167,6 +172,7 @@ async function doRun(limit = 5) {
           processed++;
         } catch (e) {
           if (e instanceof SessionExpired) throw e;
+          if ((e as any).wait) continue; // UPS has not reported this label yet; try again next run, no error
           await log("error", { response_excerpt: (e as Error).message.slice(0, 600) });
           await patch(job.order_id, { prev_status: job.status, status: "error", last_step: step, error: `${step}: ${(e as Error).message}` });
           throw new Error(`stopped at order ${job.order_id} ${step}: ${(e as Error).message}`);

@@ -29,7 +29,8 @@ const errorsIn = (t) => { const $ = cheerio.load(t); return $('.error, .errors, 
 const ok = (r) => /gotoOrderRealmSuccessMessage/.test(r.location) || /successfully applied/i.test(r.text);
 const bad = (r) => /Errors were found/i.test(r.text);
 
-export async function shipOrder(client, job, { dry }) {
+export async function shipOrder(client, job, { dry, ups } = {}) {
+  const opts = { ups };
   const { out, has } = await findOnPages(() => client.quickShipPages(), job.order_id);
   if (!has) {
     if ((await findOnPages(() => client.quickInvoicePages(), job.order_id)).has) return { done: true, note: 'already shipped (found on Needs Invoicing)' };
@@ -41,11 +42,18 @@ export async function shipOrder(client, job, { dry }) {
   const reqRaw = String(job.detail?.requested_method || '').trim();
   const reqCode = { 'ups ground': '03', 'ups next day air saver': '13', 'ups next day air': '01' }[reqRaw.replace(/,\s*signature required$/i, '').trim().toLowerCase()];
   if (!reqCode) throw new Error(`ship check: requested method "${reqRaw || 'none recorded'}" is not one we can verify. Check the order on OrderStream.`);
-  const tracked = /^1Z/i.test(job.tracking) ? job.tracking.slice(8, 10) : null;
   const RANK = { '03': 1, '13': 2, '01': 3 };
-  // A label FASTER than requested is a deliberate upgrade and is fine; slower or unknown is refused.
-  if (!tracked || !RANK[tracked] || RANK[tracked] < RANK[reqCode]) throw new Error(`ship check: order asked for "${reqRaw}" (service ${reqCode}) but label ${job.tracking} is service ${tracked ?? 'unknown'}. Void it and make a new label.`);
-  if (SHIP_CODE[tracked] !== method) throw new Error(`ship check: ship method ${job.ship_method} does not match the label's service (${tracked}).`);
+  // Verify against UPS's own record of the package (service + signature), never the digits inside the tracking number.
+  const pkg = opts?.ups;
+  if (!pkg) { const w = new Error('waiting for UPS to report this label'); w.wait = true; throw w; }
+  const actualCode = { 'ups ground': '03', 'ups next day air saver': '13', 'ups next day air': '01' }[String(pkg.service?.description || '').trim().toLowerCase()];
+  const addl = (pkg.additionalServices || []).map((x) => String(x).toUpperCase());
+  const wantSig = /,\s*signature required$/i.test(reqRaw);
+  if (!actualCode) throw new Error(`ship check: UPS reports service "${pkg.service?.description ?? 'unknown'}" for ${job.tracking}, which we cannot verify. Check the label.`);
+  if (RANK[actualCode] < RANK[reqCode]) throw new Error(`ship check: order asked for "${reqRaw}" but UPS has label ${job.tracking} as "${pkg.service.description}". Void it and make a new label.`);
+  if (wantSig && !addl.some((x) => x.includes('SIGNATURE'))) throw new Error(`ship check: order requires a signature but UPS shows none on label ${job.tracking}. Void it and make a new label.`);
+  if (addl.some((x) => x.includes('ADULT'))) throw new Error(`ship check: label ${job.tracking} has ADULT signature (a Signet chargeback). Void it and make a new label.`);
+  if (SHIP_CODE[actualCode] !== method) throw new Error(`ship check: ship method ${job.ship_method} does not match UPS's service for the label.`);
   const o = `order(${job.order_id})`;
   set(out, `${o}.shipmentdate`, today());
   set(out, `${o}.box(1).trackingnumber`, job.tracking);
