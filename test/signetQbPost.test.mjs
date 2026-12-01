@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   qbNumberFor, buildCreditMemoPayload, buildRepaymentSoPayload, alreadyPostedMessage, duplicateState,
   idempotencyKeyFor, savedFieldsAfterCreate, txnIdOf, repaymentEligibility, TOO_LONG_MSG, NO_PO_NOTE,
-  memoEditPlan, memoEditError, memoEditSaved, autoEligible, autoSkipReason, autoCmNumber, planAutoPost, runAutoPost, groupSkipped, AUTO_CAP, autoPromptText,
+  memoEditPlan, memoEditError, memoEditSaved, withSignetRef, memoPrefillForEdit, signetRefTag, autoEligible, autoSkipReason, autoCmNumber, planAutoPost, runAutoPost, groupSkipped, AUTO_CAP, autoPromptText,
 } from "../src/utils/signetQbPost.js";
 
 const CB = { vim_invoice: "9001", reference: "CB01520871", po_number: "156490", amount: 1072.26 };
@@ -326,4 +326,47 @@ test("memoEditPlan sends exactly the text, no Signet ref suffix, and refuses emp
   assert.match(empty.errors[0], /empty/);
   assert.equal(memoEditPlan("old", "   ").ok, false);
   assert.equal(memoEditPlan("Price variance", "Price variance").changed, false); // typed text already in QuickBooks
+});
+
+test("withSignetRef: append once, never duplicate, never invent from empty", () => {
+  assert.equal(withSignetRef("Price variance", "CB01520871"), "Price variance | Signet ref CB01520871");
+  assert.equal(withSignetRef("Price variance | Signet ref CB01520871", "CB01520871"), "Price variance | Signet ref CB01520871");
+  assert.equal(withSignetRef("see signet ref cb01520871 here", "CB01520871"), "see signet ref cb01520871 here");
+  assert.equal(withSignetRef("Signet ref CB01520871", "CB01520871"), "Signet ref CB01520871");
+  assert.equal(withSignetRef("  ", "CB01520871"), "");
+  assert.equal(withSignetRef("text", ""), "text");
+  assert.equal(signetRefTag(" CB1 "), "Signet ref CB1");
+  // a different ref's tag does not count
+  assert.equal(withSignetRef("Signet ref CB99", "CB1"), "Signet ref CB99 | Signet ref CB1");
+});
+
+test("memoPrefillForEdit: backfill for rows already in QB", () => {
+  assert.equal(memoPrefillForEdit("Price variance", "CB01520871"), "Price variance | Signet ref CB01520871");
+  assert.equal(memoPrefillForEdit("", "CB01520871"), "Signet ref CB01520871");
+  assert.equal(memoPrefillForEdit(null, "CB01520871"), "Signet ref CB01520871");
+  assert.equal(memoPrefillForEdit("Price variance | Signet ref CB01520871", "CB01520871"), "Price variance | Signet ref CB01520871");
+});
+
+test("memoEditPlan with a ref: appends, no duplicate, empty still refused", () => {
+  const a = memoEditPlan("old", "Price variance - PO 156490", "CB01520871");
+  assert.equal(a.memo, "Price variance - PO 156490 | Signet ref CB01520871");
+  assert.equal(a.description, a.memo);
+  const b = memoEditPlan("old", "Price variance, Signet ref CB01520871", "CB01520871");
+  assert.equal(b.memo, "Price variance, Signet ref CB01520871");
+  const e = memoEditPlan("old", "   ", "CB01520871");
+  assert.equal(e.ok, false);
+  assert.equal(e.memo, "");
+  assert.equal(memoEditPlan("Price variance | Signet ref CB01520871", "Price variance", "CB01520871").changed, false);
+});
+
+test("create then save: the page memo equals the memo that went to QuickBooks", () => {
+  for (const [typed, want] of [["Price variance", "Price variance | Signet ref CB01520871"], ["", "Signet ref CB01520871"]]) {
+    const payload = buildCreditMemoPayload(CB, typed).payload;
+    const f = savedFieldsAfterCreate("cm", { number: "CB01520871", txnId: "T1", who: "a", at: "x", memo: payload.memo });
+    assert.equal(f.note, want);
+    assert.equal(f.note, payload.memo);
+    assert.equal(payload.lines[0].description, f.note);
+  }
+  assert.ok(!("note" in savedFieldsAfterCreate("so", { number: "S1", txnId: "T", memo: "Repayment of X (Y)" }))); // repayment memo does not overwrite the page memo
+  assert.ok(!("note" in savedFieldsAfterCreate("cm", { number: "N", txnId: "T" })));
 });

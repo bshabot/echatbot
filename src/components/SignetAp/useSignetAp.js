@@ -160,7 +160,7 @@ export default function useSignetAp() {
       const created = await postSignetDocument(kind, payload, { settings, dryRun: false, idempotencyKey: idempotencyKeyFor(kind, number) });
       if (created?.skipped) return { ok: false, message: "The QuickBooks integration is off in Settings." };
       const txnId = txnIdOf(created), at = new Date().toISOString();
-      const fields = savedFieldsAfterCreate(kind, { number, txnId: txnId || null, who: by || who, at });
+      const fields = savedFieldsAfterCreate(kind, { number, txnId: txnId || null, who: by || who, at, memo: payload.memo });
       setData((s) => ({ ...s, deductions: s.deductions.map((x) => (x.vim_invoice === d.vim_invoice ? { ...x, ...fields } : x)) }));
       let saveError = "";
       const up = await supabase.from("signet_deductions").update({ ...fields, updated_at: at }).eq("vim_invoice", d.vim_invoice);

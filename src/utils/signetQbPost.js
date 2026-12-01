@@ -156,9 +156,10 @@ export function duplicateState(check, label = "credit memo", number = "") {
 export const idempotencyKeyFor = (kind, number) => `${kind === "so" ? "so" : "cm"}:${clean(number)}`;
 
 /** Fields saved on the signet_deductions row after a real create. */
-export function savedFieldsAfterCreate(kind, { number, txnId, who, at }) {
+export function savedFieldsAfterCreate(kind, { number, txnId, who, at, memo }) {
   if (kind === "so") return { qb_repayment_ref: number, qb_repayment_txn_id: txnId };
-  return { qb_cm_ref: number, qb_txn_id: txnId, qb_posted_by: who || null, qb_posted_at: at }; // status is NOT touched: the row stays in its list, marked "In QuickBooks"
+  // `memo` = the FULL memo that went to QuickBooks (typed + " | Signet ref <ref>"): the page memo box gets the same text.
+  return { qb_cm_ref: number, qb_txn_id: txnId, qb_posted_by: who || null, qb_posted_at: at, ...(clean(memo) ? { note: clean(memo) } : {}) }; // status is NOT touched: the row stays in its list, marked "In QuickBooks"
 }
 
 /** Pull the QuickBooks txn id out of a create response (connector returns txn_id). */
@@ -302,14 +303,30 @@ export function autoPromptText(plan, { examples = 5 } = {}) {
 // Memo and description are the same text: one new text becomes the header Memo AND the Chargebacks line Desc.
 export const QB_MEMO_MAX = 4095;
 
+export const signetRefTag = (ref) => `Signet ref ${clean(ref)}`;
+
+/** Text + " | Signet ref <ref>", unless the text already contains the tag. Empty text stays empty (never invents a memo). */
+export function withSignetRef(text, ref) {
+  const t = clean(text), r = clean(ref);
+  if (!t || !r) return t;
+  return t.toLowerCase().includes(signetRefTag(r).toLowerCase()) ? t : `${t} | ${signetRefTag(r)}`;
+}
+
+/** What the pencil dialog starts with for a row in QuickBooks: the page memo with the Signet ref added (or just the tag if the memo is empty). */
+export function memoPrefillForEdit(note, ref) {
+  return clean(note) ? withSignetRef(note, ref) : clean(ref) ? signetRefTag(ref) : "";
+}
+
 /**
  * { ok, errors, memo, description, changed } for the text in the edit dialog. `current` = the memo QuickBooks has now.
- * The text is sent EXACTLY as typed (only outer spaces trimmed): no " | Signet ref" suffix, nothing added. That suffix
- * belongs to creating a new credit memo only.
+ * Memo and description are the same text. If `ref` is given and the typed text does not already contain
+ * "Signet ref <ref>", " | Signet ref <ref>" is appended so the reference is always there. An empty field is refused
+ * (nothing is invented from it, and the QuickBooks memo is never blanked).
  */
-export function memoEditPlan(current, text) {
-  const memo = clean(text), errors = [];
-  if (!memo) errors.push("The memo box is empty. Type the text to put in QuickBooks; an empty memo is never sent.");
+export function memoEditPlan(current, text, ref = "") {
+  const typed = clean(text), errors = [];
+  if (!typed) errors.push("The memo box is empty. Type the text to put in QuickBooks; an empty memo is never sent.");
+  const memo = withSignetRef(typed, ref);
   if (memo.length > QB_MEMO_MAX) errors.push(`Memo too long for QuickBooks (max ${QB_MEMO_MAX})`);
   return { ok: errors.length === 0, errors, memo, description: memo, changed: memo !== clean(current) };
 }

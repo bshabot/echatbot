@@ -1,12 +1,12 @@
 // Edit the memo of a credit memo that is already in QuickBooks. Memo and description are the same text.
 // Opening and typing only runs the connector's DRY RUN; nothing changes until "Update in QuickBooks".
 import { useEffect, useRef, useState } from "react";
-import { memoEditError, memoEditPlan } from "../../utils/signetQbPost";
+import { memoEditError, memoEditPlan, memoPrefillForEdit } from "../../utils/signetQbPost";
 import { btnOutline, btnPrimary } from "./ui";
 
 export default function QbMemoDialog({ d, enabled, onClose, onLoad, onPreview, onUpdate }) {
   const [cur, setCur] = useState(null); // { txnId, memo } from QuickBooks
-  const [text, setText] = useState(d.note || ""); // exactly what is in the row's memo box (empty stays empty)
+  const [text, setText] = useState(() => memoPrefillForEdit(d.note, d.reference)); // the row's memo box text, with "Signet ref <ref>" added if missing
   const [loadErr, setLoadErr] = useState("");
   const [check, setCheck] = useState(null); // { key, state: checking|ok|error, message, xml, seq }
   const [result, setResult] = useState(null);
@@ -28,7 +28,7 @@ export default function QbMemoDialog({ d, enabled, onClose, onLoad, onPreview, o
     })();
   }, [d, enabled, onLoad]);
 
-  const plan = memoEditPlan(cur?.memo, text);
+  const plan = memoEditPlan(cur?.memo, text, d.reference);
   const key = `${cur?.txnId}|${plan.memo}`;
   useEffect(() => {
     if (!cur || !plan.ok || !plan.changed || result?.ok) { setCheck(null); asked.current = ""; return; }
@@ -73,9 +73,10 @@ export default function QbMemoDialog({ d, enabled, onClose, onLoad, onPreview, o
           {cur && (
             <>
               <div className="text-xs text-[#4b5563]">Currently in QuickBooks: {cur.memo || "(empty)"}</div>
-              <label><span className="mb-1 block text-xs text-[#4b5563]">Text for the memo and description (from the memo box, sent exactly as shown)</span>
+              <label><span className="mb-1 block text-xs text-[#4b5563]">Text for the memo and description</span>
                 <textarea value={text} onChange={(e) => setText(e.target.value)} disabled={busy || !!result?.ok} rows={3} aria-label="New memo" className="w-full rounded-lg border border-[#d1d5db] px-3 py-2 text-sm" />
               </label>
+              <div className="text-xs text-[#4b5563]">The Signet ref is added automatically so we always have a reference.</div>
               {plan.errors.length > 0 && <ul className="list-disc pl-5 text-red-700">{plan.errors.map((m) => <li key={m}>{m}</li>)}</ul>}
               {plan.ok && plan.changed && (
                 <pre className="whitespace-pre-wrap rounded bg-[#f9fafb] p-3">{`Credit memo ${d.qb_cm_ref}\nMemo: ${plan.memo}\nDescription: ${plan.description}`}</pre>
