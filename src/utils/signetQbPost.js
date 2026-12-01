@@ -302,10 +302,14 @@ export function autoPromptText(plan, { examples = 5 } = {}) {
 // Memo and description are the same text: one new text becomes the header Memo AND the Chargebacks line Desc.
 export const QB_MEMO_MAX = 4095;
 
-/** { ok, errors, memo, description, changed } for a typed replacement. `current` = the memo QuickBooks has now. */
+/**
+ * { ok, errors, memo, description, changed } for the text in the edit dialog. `current` = the memo QuickBooks has now.
+ * The text is sent EXACTLY as typed (only outer spaces trimmed): no " | Signet ref" suffix, nothing added. That suffix
+ * belongs to creating a new credit memo only.
+ */
 export function memoEditPlan(current, text) {
   const memo = clean(text), errors = [];
-  if (!memo) errors.push("Memo is required");
+  if (!memo) errors.push("The memo box is empty. Type the text to put in QuickBooks; an empty memo is never sent.");
   if (memo.length > QB_MEMO_MAX) errors.push(`Memo too long for QuickBooks (max ${QB_MEMO_MAX})`);
   return { ok: errors.length === 0, errors, memo, description: memo, changed: memo !== clean(current) };
 }

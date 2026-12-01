@@ -314,3 +314,16 @@ test("memoEditSaved: local memo = the text, with a log line", () => {
   assert.deepEqual(s.patch, { note: "new text", updated_at: "T" });
   assert.deepEqual(s.log, { vim_invoice: "9", who: "a@b.c", at: "T", from_value: "memo: old", to_value: "qb memo updated: new text" });
 });
+
+test("memoEditPlan sends exactly the text, no Signet ref suffix, and refuses empty", () => {
+  const p = memoEditPlan("Price variance | Signet ref CB01520871", "Price variance");
+  assert.equal(p.memo, "Price variance");
+  assert.equal(p.description, "Price variance");
+  assert.equal(p.changed, true);
+  assert.ok(!/Signet ref/.test(p.memo));
+  const empty = memoEditPlan("old memo in QB", "");
+  assert.equal(empty.ok, false);
+  assert.match(empty.errors[0], /empty/);
+  assert.equal(memoEditPlan("old", "   ").ok, false);
+  assert.equal(memoEditPlan("Price variance", "Price variance").changed, false); // typed text already in QuickBooks
+});
