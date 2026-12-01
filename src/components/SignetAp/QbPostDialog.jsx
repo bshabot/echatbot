@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   qbNumberFor, buildCreditMemoPayload, buildRepaymentSoPayload, duplicateState, moneyText, QB_REF_MAX,
 } from "../../utils/signetQbPost";
+import { forText } from "../../utils/signetApView";
 import { btnOutline, btnPrimary } from "./ui";
 
 const WORDS = {
@@ -111,7 +112,8 @@ export default function QbPostDialog({ kind, items, enabled, onClose, onPreview,
                     </label>
                   )}
                 </div>
-                <pre className="mt-3 whitespace-pre-wrap rounded bg-[#f9fafb] p-3 text-sm">{b.preview.text}</pre>
+                <div className="mt-3 text-xs text-[#4b5563]">For (shown here only, not sent to QuickBooks): {forText(d)}</div>
+                <pre className="mt-1 whitespace-pre-wrap rounded bg-[#f9fafb] p-3 text-sm">{b.preview.text}</pre>
                 {b.errors.length > 0 && <ul className="mt-2 list-disc pl-5 text-sm text-red-700">{b.errors.map((m) => <li key={m}>{m}</li>)}</ul>}
                 {!r && b.ok && c && (
                   <div className={`mt-2 text-sm ${c.state === "clear" ? "text-emerald-700" : c.state === "checking" ? "text-[#4b5563]" : "text-red-700"}`}>

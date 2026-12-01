@@ -158,7 +158,7 @@ export const idempotencyKeyFor = (kind, number) => `${kind === "so" ? "so" : "cm
 /** Fields saved on the signet_deductions row after a real create. */
 export function savedFieldsAfterCreate(kind, { number, txnId, who, at }) {
   if (kind === "so") return { qb_repayment_ref: number, qb_repayment_txn_id: txnId };
-  return { qb_cm_ref: number, qb_txn_id: txnId, qb_posted_by: who || null, qb_posted_at: at, status: "done", done_reason: "added_to_qb" };
+  return { qb_cm_ref: number, qb_txn_id: txnId, qb_posted_by: who || null, qb_posted_at: at }; // status is NOT touched: the row stays in its list, marked "In QuickBooks"
 }
 
 /** Pull the QuickBooks txn id out of a create response (connector returns txn_id). */

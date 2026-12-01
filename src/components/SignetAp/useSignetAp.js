@@ -140,6 +140,9 @@ export default function useSignetAp() {
     }
   };
   const disputeDeductions = (items) => patchDeductions(items, { status: "disputed", done_reason: null }, (x) => ({ from_value: x.status, to_value: "disputed" }));
+  // "Mark done" by hand: status -> done with no done_reason (the DB only allows repaid/added_to_qb/history, so no migration);
+  // the log line says it was by hand and whether it was in QuickBooks.
+  const markDone = (items) => patchDeductions(items, { status: "done", done_reason: null }, (x) => ({ from_value: x.status, to_value: `done (marked done by hand${x.qb_cm_ref || x.qb_txn_id ? `, in QuickBooks ${x.qb_cm_ref || ""}`.trimEnd() : ", not in QuickBooks"})` }));
   const saveDeductionNote = (items, note) => patchDeductions(items, { note: note || null }, (x) => ({ from_value: `note: ${(x.note || "").slice(0, 300)}`, to_value: `note: ${note.slice(0, 300)}` }));
 
   // ── QuickBooks: credit memo per chargeback / sales order per repayment. DRY RUN unless the confirm click calls createInQb. ──
@@ -267,5 +270,5 @@ export default function useSignetAp() {
     return !error;
   };
 
-  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
+  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
 }

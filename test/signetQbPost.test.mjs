@@ -132,7 +132,8 @@ test("duplicate check results", () => {
 
 test("saved fields after create", () => {
   const cm = savedFieldsAfterCreate("cm", { number: "CB01520871", txnId: "T9", who: "a@b.c", at: "2026-11-24T00:00:00Z" });
-  assert.deepEqual(cm, { qb_cm_ref: "CB01520871", qb_txn_id: "T9", qb_posted_by: "a@b.c", qb_posted_at: "2026-11-24T00:00:00Z", status: "done", done_reason: "added_to_qb" });
+  assert.deepEqual(cm, { qb_cm_ref: "CB01520871", qb_txn_id: "T9", qb_posted_by: "a@b.c", qb_posted_at: "2026-11-24T00:00:00Z" });
+  assert.ok(!("status" in cm) && !("done_reason" in cm)); // posting must not move the row to Done
   assert.deepEqual(savedFieldsAfterCreate("so", { number: "S1", txnId: "T8" }), { qb_repayment_ref: "S1", qb_repayment_txn_id: "T8" });
   assert.equal(txnIdOf({ txn_id: "T9" }), "T9");
   assert.equal(txnIdOf(null), "");
@@ -271,4 +272,12 @@ test("autoPromptText: 3 CB + 2 LP eligible, 1 QC skipped", () => {
   const bt = autoPromptText(big);
   assert.match(bt.willPost, /and 1 more\.$/);
   assert.match(bt.waiting, /1 more are waiting/);
+});
+
+test("after posting, the row is still eligible-looking for the list but never re-planned", () => {
+  const posted = { ...ded({ vim_invoice: "1" }), ...savedFieldsAfterCreate("cm", { number: "CB01520871", txnId: "T1", who: "a", at: "x" }) };
+  assert.equal(posted.status, "new"); // stays active
+  const p = planAutoPost([posted, ded({ vim_invoice: "2", reference: "CB01520872" })], []);
+  assert.deepEqual(p.toPost.map((x) => x.number), ["CB01520872"]); // already in QB: excluded from further posting
+  assert.equal(p.skipped.length, 0);
 });

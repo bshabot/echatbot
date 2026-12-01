@@ -3,7 +3,8 @@
 // the "Coming up" lines, and row grouping (chargebacks by PO + type, issues by payment run).
 // No React, no I/O (unit-tested in test/signetApView.test.mjs).
 
-import { r2, sum, daysBetween, DATA_START, isRepaymentRow } from "./signetAp.js";
+import { r2, sum, daysBetween, DATA_START, isRepaymentRow, DEDUCTION_LABEL } from "./signetAp.js";
+import { classifyRef } from "./signetRef.js";
 
 export const fmtMoney = (n) => (n === "" || n == null ? "" : Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" }));
 const mdParts = (iso) => (iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? [Number(iso.slice(5, 7)), Number(iso.slice(8, 10)), iso.slice(2, 4)] : null);
@@ -227,3 +228,74 @@ export function groupIssues(issues, { grouped = true } = {}) {
 }
 
 export { daysBetween };
+
+// ── Chargebacks tab: "For" text, search, selection ─────────────────────────
+
+/** Plain-words reason for a chargeback, from the reference (PO / SKU / line / date only where the reference carries them). Display only. */
+export function forText(d) {
+  const ref = String(d?.reference ?? "").trim();
+  const cl = classifyRef(ref);
+  const po = cl.po || d?.po_number || "", sku = cl.sku || d?.sku || "", line = cl.line || d?.line || "";
+  const join = (parts) => parts.filter(Boolean).join(" ");
+  if (cl.kind === "price_variance") return "Price variance (cost on invoice differs from PO)";
+  if (cl.kind === "late") {
+    const p = join([po && `PO ${po}`, sku && `SKU ${sku}`]);
+    const m = cl.date ? cl.date.match(/^\d{4}-(\d{2})-(\d{2})$/) : null;
+    return `Late delivery${p ? `, ${p}` : ""}${m ? ` (due ${Number(m[1])}/${Number(m[2])})` : ""}`;
+  }
+  if (cl.kind === "qc") { const p = join([po && `PO ${po}`, line && `line ${line}`, sku && `SKU ${sku}`]); return `Quality${p ? `: ${p}` : ""}`; }
+  if (cl.kind === "zales_late") return "Zales late";
+  if (cl.kind === "allowance") return "Allowance";
+  if (cl.fee === "FRT") return "Freight / routing fee";
+  return "Unknown (see reference)";
+}
+
+const moneyForms = (a) => {
+  const n = Number(a);
+  if (a == null || a === "" || isNaN(n)) return [];
+  return [String(a), n.toFixed(2), n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })];
+};
+
+/** Case-insensitive search text for one chargeback: reference, PO, type label, SKU, memo, "For" text, QB numbers, amount. */
+export function searchText(d) {
+  return [d.reference, d.po_number, DEDUCTION_LABEL[d.type], d.type, d.sku, d.note, forText(d), d.qb_cm_ref, d.qb_repayment_ref, d.linked_invoice, ...moneyForms(d.amount)]
+    .filter((x) => x != null && x !== "").join(" ").toLowerCase();
+}
+
+/** Every space-separated word of q must appear ("lp 156489", "1072", "$1,072"). Empty query matches everything. */
+export function matchesSearch(d, q) {
+  const words = String(q || "").toLowerCase().replace(/\$/g, "").split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = searchText(d);
+  return words.every((w) => hay.includes(w));
+}
+export const filterDeductions = (items, q) => (String(q || "").trim() ? items.filter((d) => matchesSearch(d, q)) : items);
+
+const inQb = (d) => !!(d.qb_cm_ref || d.qb_txn_id);
+export const isInQb = inQb;
+/** How many of these are not in QuickBooks yet. */
+export const notInQbCount = (items) => items.filter((d) => !inQb(d)).length;
+/** The confirm before "Mark done": { needsConfirm, message }. */
+export function markDoneConfirm(items) {
+  const n = notInQbCount(items);
+  return { needsConfirm: n > 0, message: n > 0 ? `${n} of these ${n === 1 ? "is" : "are"} not in QuickBooks yet. Mark done anyway?` : "" };
+}
+
+/** Selection = Set of vim_invoice. Click on a group/row: select all of its items, or clear them if all are already selected. */
+export function toggleItems(selected, items) {
+  const next = new Set(selected);
+  const all = items.length > 0 && items.every((d) => next.has(d.vim_invoice));
+  for (const d of items) all ? next.delete(d.vim_invoice) : next.add(d.vim_invoice);
+  return next;
+}
+/** "all" | "some" | "none" for a checkbox over these items. */
+export function selectionState(selected, items) {
+  const n = items.filter((d) => selected.has(d.vim_invoice)).length;
+  return n === 0 ? "none" : n === items.length ? "all" : "some";
+}
+/** Drop selected ids that are no longer in the list (after a filter, status change or reload). */
+export function pruneSelection(selected, visibleItems) {
+  const ok = new Set(visibleItems.map((d) => d.vim_invoice));
+  const next = new Set([...selected].filter((v) => ok.has(v)));
+  return next.size === selected.size ? selected : next;
+}

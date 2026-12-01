@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { derivePaymentRuns, buildRunView, buildUpcoming, buildInvoiceIssues, qbInvoicesFrom, deriveDeductions, appliedGap } from "../src/utils/signetAp.js";
 import {
   fmtMd, fmtMdy, fmtDowMd, updatedText, firstName, runSentence, buildRunSummary, comingUpLines, groupByPoType, groupIssues, disputedSubtitle, lineItemRows, repaymentsComing, repaymentsSubtitle, repaymentsComingGroups, repaymentLine, hiddenRepaymentsAll, hiddenText,
+  forText, searchText, matchesSearch, filterDeductions, notInQbCount, markDoneConfirm, toggleItems, selectionState, pruneSelection, isInQb,
 } from "../src/utils/signetApView.js";
 
 let seq = 5000;
@@ -199,4 +200,66 @@ test("hidden repayments: page-level count/amount across runs; plural wording", (
   assert.deepEqual([h.count, h.amount], [2, 45.5]);
   assert.equal(hiddenText(2), "2 repayments hidden (original chargeback is before 1/1/26)");
   assert.equal(hiddenText(1), "1 repayment hidden (original chargeback is before 1/1/26)");
+});
+
+// ── Chargebacks: For text, search, selection ──
+test("forText: plain words per type, only data that is in the reference", () => {
+  assert.equal(forText({ reference: "CB01520871", type: "price_variance", po_number: "156490" }), "Price variance (cost on invoice differs from PO)");
+  assert.equal(forText({ reference: "LP156489SKU20610440250817", type: "late" }), "Late delivery, PO 156489 SKU 20610440 (due 8/17)");
+  assert.equal(forText({ reference: "LP156489SKU20610440", type: "late" }), "Late delivery, PO 156489 SKU 20610440");
+  assert.equal(forText({ reference: "QC156490/3SKU555", type: "qc" }), "Quality: PO 156490 line 3 SKU 555");
+  assert.equal(forText({ reference: "156490/3QCCB", type: "qc" }), "Quality: PO 156490 line 3");
+  assert.equal(forText({ reference: "ZALELATE0412", type: "zales_late" }), "Zales late");
+  assert.equal(forText({ reference: "PAC1234", type: "allowance" }), "Allowance");
+  assert.equal(forText({ reference: "CB01520871FRT", type: "unknown" }), "Freight / routing fee");
+  assert.equal(forText({ reference: "WHATEVER", type: "unknown" }), "Unknown (see reference)");
+  assert.equal(forText({}), "Unknown (see reference)");
+});
+
+const D = (o) => ({ vim_invoice: "1", type: "price_variance", reference: "CB01520871", po_number: "156490", amount: 1072.26, note: "checking with buyer", ...o });
+test("search: case-insensitive over reference, PO, type, SKU, memo, For, QB number, amount", () => {
+  const d = D({ qb_cm_ref: "CB01520871" });
+  for (const q of ["cb01520871", "CB0152", "156490", "price variance", "buyer", "cost on invoice", "1072", "1072.26", "$1,072.26", "1,072", "156490 buyer"]) assert.equal(matchesSearch(d, q), true, q);
+  for (const q of ["999999", "zales", "1073"]) assert.equal(matchesSearch(d, q), false, q);
+  const lp = D({ type: "late", reference: "LP156489SKU20610440", po_number: "156489", sku: "20610440", amount: 10 });
+  assert.equal(matchesSearch(lp, "20610440"), true);
+  assert.equal(matchesSearch(lp, "late delivery"), true);
+  assert.equal(matchesSearch(D({ qb_cm_ref: "LP156489-1" }), "lp156489-1"), true);
+  assert.equal(matchesSearch(d, ""), true);
+  assert.equal(matchesSearch(d, "   "), true);
+  assert.ok(searchText(d).includes("checking with buyer"));
+});
+test("filterDeductions keeps the order and returns all on an empty query", () => {
+  const list = [D({ vim_invoice: "1" }), D({ vim_invoice: "2", reference: "CB02", po_number: "777", amount: 5 })];
+  assert.equal(filterDeductions(list, ""), list);
+  assert.deepEqual(filterDeductions(list, "777").map((d) => d.vim_invoice), ["2"]);
+  assert.deepEqual(filterDeductions(list, "cb0").map((d) => d.vim_invoice), ["1", "2"]);
+});
+
+test("selection helpers", () => {
+  const a = D({ vim_invoice: "a" }), b = D({ vim_invoice: "b" }), c = D({ vim_invoice: "c" });
+  let sel = new Set();
+  assert.equal(selectionState(sel, [a, b]), "none");
+  sel = toggleItems(sel, [a, b]);
+  assert.deepEqual([...sel].sort(), ["a", "b"]);
+  assert.equal(selectionState(sel, [a, b]), "all");
+  assert.equal(selectionState(sel, [a, b, c]), "some");
+  sel = toggleItems(sel, [a, b, c]); // not all selected -> select all
+  assert.equal(selectionState(sel, [a, b, c]), "all");
+  sel = toggleItems(sel, [a, b, c]); // all selected -> clear
+  assert.equal(sel.size, 0);
+  const pruned = pruneSelection(new Set(["a", "z"]), [a, b]);
+  assert.deepEqual([...pruned], ["a"]);
+  const same = new Set(["a"]);
+  assert.equal(pruneSelection(same, [a]), same);
+  assert.equal(selectionState(new Set(), []), "none");
+});
+
+test("mark done confirm counts rows not in QuickBooks", () => {
+  const inQb = D({ vim_invoice: "1", qb_cm_ref: "CB01520871" }), viaTxn = D({ vim_invoice: "2", qb_txn_id: "T" }), no1 = D({ vim_invoice: "3" }), no2 = D({ vim_invoice: "4" });
+  assert.equal(isInQb(inQb), true);
+  assert.equal(notInQbCount([inQb, viaTxn, no1, no2]), 2);
+  assert.deepEqual(markDoneConfirm([inQb, viaTxn]), { needsConfirm: false, message: "" });
+  assert.equal(markDoneConfirm([inQb, no1, no2]).message, "2 of these are not in QuickBooks yet. Mark done anyway?");
+  assert.equal(markDoneConfirm([no1]).message, "1 of these is not in QuickBooks yet. Mark done anyway?");
 });
