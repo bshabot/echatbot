@@ -66,6 +66,26 @@ export function customerShipTo(job) {
   };
 }
 
+// Service speed: Ground < Next Day Air Saver < Next Day Air. The page picker can UPGRADE what the order asked for, never downgrade it.
+const SVC_RANK = { "03": 1, "13": 2, "01": 3 };
+export function effService(box, picker) {
+  const asked = box.service;
+  if (!asked) return picker;
+  return (SVC_RANK[picker] || 0) > (SVC_RANK[asked] || 0) ? picker : asked;
+}
+
+// The ship method the Signet order asked for (stored by the bridge in detail.requested_method).
+// Anything we cannot map exactly is refused: never guess a service or drop a signature.
+export function requestedService(job) {
+  const raw = String(job.detail?.requested_method || "").trim();
+  if (!raw) throw new Error(`PO ${job.po_number}: requested ship method not loaded yet. Run a sync and try again.`);
+  const sig = /,\s*signature required$/i.test(raw);
+  const base = raw.replace(/,\s*signature required$/i, "").trim().toLowerCase();
+  const code = { "ups ground": "03", "ups next day air saver": "13", "ups next day air": "01" }[base];
+  if (!code) throw new Error(`PO ${job.po_number}: ship method "${raw}" is not one we can label automatically. Make this label by hand.`);
+  return { service: code, signature: sig, raw };
+}
+
 const norm = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 // Same recipient name AND same street address / city / state / ZIP5 (case, spacing and punctuation ignored).
 export const mergeKey = (j) => {
@@ -73,7 +93,10 @@ export const mergeKey = (j) => {
   if (!s.name || !(s.lines || []).length || !s.zip) return "";
   return [s.name, (s.lines || []).join(" "), s.city, s.state, String(s.zip).slice(0, 5)].map(norm).join("|");
 };
-const groupKey = (j) => mergeKey(j) || `solo-${j.order_id}`;
+const groupKey = (j) => {
+  const r = requestedService(j); // orders asking for different service/signature never share a box
+  return (mergeKey(j) || `solo-${j.order_id}`) + `#${r.service}${r.signature ? "S" : ""}`;
+};
 
 // "B2742R-GP/9" -> "9", "B2744R-GP/7-DS" -> "7"
 export const ringSizeOf = (sku) => (String(sku || "").match(/\/(\d+(?:\.\d+)?)/) || [])[1] || "";
@@ -90,7 +113,8 @@ export function planBoxes(jobs) {
   return [...groups.values()].map((js) => {
     const items = js.flatMap((j) => (j.items || []).map((i) => ({ ...i, po: j.po_number })));
     const pos = [...new Set(js.map((j) => j.po_number))].sort();
-    return { jobs: js, shipTo: customerShipTo(js[0]), items, pos, ...packagingFor(items) };
+    const { service, signature } = requestedService(js[0]);
+    return { jobs: js, shipTo: customerShipTo(js[0]), items, pos, service, signature, ...packagingFor(items) };
   });
 }
 
@@ -138,7 +162,7 @@ const upsBox = (box, idx) => ({
 export async function sandboxCheck(supabase, plan, service = "03") {
   for (const [idx, box] of plan.entries()) {
     try {
-      await createUpsLabels(supabase, { boxes: [upsBox(box, idx)], service, test: true, shipToPreset: "zales_customer", customerShipTo: box.shipTo });
+      await createUpsLabels(supabase, { boxes: [upsBox(box, idx)], service: effService(box, service), signature: !!box.signature, test: true, shipToPreset: "zales_customer", customerShipTo: box.shipTo });
     } catch (e) {
       throw new Error(`Sandbox failed for PO ${box.pos.join(", ")}: ${e.message}`);
     }
@@ -166,18 +190,21 @@ export async function createOrderLabels(supabase, plan, { test = true, service =
   for (const [idx, box] of plan.entries()) {
     const res = await createUpsLabels(supabase, {
       boxes: [upsBox(box, idx)],
-      service,
+      service: effService(box, service), // faster of (order request, page picker): an upgrade wins, never a downgrade
+      signature: !!box.signature,
       test,
       shipToPreset: "zales_customer",
       customerShipTo: box.shipTo,
     });
     const pkg = res.packages[0];
+    if (res.service && res.service !== (effService(box, service))) throw new Error(`UPS returned service ${res.service}, order asked for ${effService(box, service)}. Void tracking ${pkg.tracking} before retrying.`);
+    if (!test && !!res.signature !== !!box.signature) throw new Error(`Signature setting on the label does not match the order (tracking ${pkg.tracking}). Void it before retrying.`);
     boxes.push({ ...box, tracking: pkg.tracking, labelB64: pkg.labelB64, shipmentId: res.shipmentId });
     if (!test) {
       for (const j of box.jobs) {
         const { error } = await supabase
           .from("dropship_jobs")
-          .update({ status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(service), error: null, updated_at: new Date().toISOString() })
+          .update({ status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(effService(box, service)), error: null, updated_at: new Date().toISOString() })
           .eq("order_id", j.order_id)
           .in("status", ["new", "error"]);
         if (error) jobUpdateErrors.push(`${j.order_id}: ${error.message}`);
@@ -251,7 +278,7 @@ async function buildPackSheet(boxes) {
 
     // TOP HALF: label exactly 6in x 4in
     const lw = 6 * 72, lh = 4 * 72;
-    doc.addImage(await labelPng(r.labelB64), "PNG", M, M, lw, lh);
+    doc.addImage(await labelPng(r.labelB64), "PNG", M, M, lw, lh, undefined, "FAST"); // FAST = lossless deflate; keeps barcodes exact, packet stays small
     doc.setDrawColor(153).setLineWidth(0.5);
     doc.rect(M, M, lw, lh);
     doc.setLineDashPattern([4, 3], 0);
@@ -313,17 +340,10 @@ async function buildPackSheet(boxes) {
 // The packing slips come from the files the OrderStream bridge downloaded (table dropship_files).
 const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
-async function loadSlipFile(supabase, fileId, PDFDocument) {
-  const { data, error } = await supabase.from("dropship_files").select("pdf_b64").eq("file_id", fileId).single();
-  if (error) throw new Error("packing slips: " + error.message);
-  return PDFDocument.load(b64ToBytes(data.pdf_b64));
-}
-
 // Finds which stored packing-slip file + page holds each PO. Returns { found: Map(po -> {fileId, bytes, pageIndex}), missing: [po] }.
-async function findSlipPages(supabase, pos, limit = 6) {
+async function findSlipPages(supabase, pos, limit = 40) {
   const want = new Set(pos.map(String));
   const found = new Map();
-  // List ids only (the PDFs are large base64 strings); load them one at a time so only one is in memory.
   const { data: files, error } = await supabase
     .from("dropship_files")
     .select("file_id")
@@ -337,22 +357,41 @@ async function findSlipPages(supabase, pos, limit = 6) {
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
     for (const f of files) {
       if (![...want].some((po) => !found.has(po))) break;
+      // one file at a time: pulling 40 files' base64 in a single request is too big and fails
       const { data: row, error: e2 } = await supabase.from("dropship_files").select("pdf_b64").eq("file_id", f.file_id).single();
       if (e2) throw new Error("packing slips: " + e2.message);
-      let bytes = b64ToBytes(row.pdf_b64);
-      row.pdf_b64 = null;
-      const pdf = await pdfjs.getDocument({ data: bytes }).promise; // pdf.js takes ownership of this buffer
-      let keep = null;
+      const bytes = b64ToBytes(row.pdf_b64);
+      const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
       for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const text = (await page.getTextContent()).items.map((t) => t.str).join(" ");
-        page.cleanup();
-        for (const po of want) if (!found.has(po) && text.includes(po)) found.set(po, { fileId: f.file_id, pageIndex: i - 1 });
+        const text = (await (await pdf.getPage(i)).getTextContent()).items.map((t) => t.str).join(" ");
+        for (const po of want) if (!found.has(po) && text.includes(po)) found.set(po, { fileId: f.file_id, bytes, pageIndex: i - 1 });
       }
-      await pdf.destroy();
     }
   }
   return { found, missing: [...want].filter((po) => !found.has(po)) };
+}
+
+// Slip pages are rendered to images (200 dpi JPEG) instead of copied with pdf-lib: copying a page out of
+// Signet's packing-slip file drags the whole file along each time, and a 48-order day hit 5.5 GB.
+async function slipPageJpeg(bytes, pageIndex, cache) {
+  const key = bytes;
+  if (!cache.has(key)) {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    cache.set(key, await pdfjs.getDocument({ data: bytes.slice() }).promise);
+  }
+  const page = await cache.get(key).getPage(pageIndex + 1);
+  const base = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: 200 / 72 });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(vp.width);
+  canvas.height = Math.ceil(vp.height);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  const jpg = b64ToBytes(canvas.toDataURL("image/jpeg", 0.9).split(",")[1]);
+  canvas.width = canvas.height = 0;
+  return { jpg, w: base.width, h: base.height };
 }
 
 export async function packetPdf(supabase, boxes, filename = "Zales dropship print packet.pdf") {
@@ -362,18 +401,25 @@ export async function packetPdf(supabase, boxes, filename = "Zales dropship prin
   const sheet = await PDFDocument.load(doc.output("arraybuffer"));
   const allPos = [...new Set(used.flatMap((b) => b.pos.map(String)))];
   const { found, missing } = await findSlipPages(supabase, allPos);
-  const cache = new Map();
+  // Never print a packet that is missing a packing slip: someone would ship without it.
+  if (missing.length) {
+    const err = new Error(`Not printed: no packing slip yet for PO ${missing.join(", ")}. The robot downloads slips from OrderStream; try again after the next sync.`);
+    err.missingPos = missing;
+    throw err;
+  }
+  const sheetPages = await out.copyPages(sheet, used.map((_, n) => n));
+  const pdfCache = new Map();
   for (let n = 0; n < used.length; n++) {
-    const [pg] = await out.copyPages(sheet, [n]);
-    out.addPage(pg);
+    out.addPage(sheetPages[n]);
     for (const po of used[n].pos.map(String)) {
       const hit = found.get(po);
       if (!hit) continue;
-      if (!cache.has(hit.fileId)) cache.set(hit.fileId, await loadSlipFile(supabase, hit.fileId, PDFDocument));
-      const [slip] = await out.copyPages(cache.get(hit.fileId), [hit.pageIndex]);
-      out.addPage(slip);
+      const { jpg, w, h } = await slipPageJpeg(hit.bytes, hit.pageIndex, pdfCache);
+      const img = await out.embedJpg(jpg);
+      out.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
     }
   }
+  for (const d of pdfCache.values()) d.destroy?.();
   const blob = new Blob([await out.save()], { type: "application/pdf" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -391,7 +437,7 @@ export async function packingSlipPdf(supabase, po) {
   const hit = found.get(key);
   if (!hit) return { missing: true, po: key };
   const { PDFDocument } = await import("pdf-lib");
-  const src = await loadSlipFile(supabase, hit.fileId, PDFDocument);
+  const src = await PDFDocument.load(hit.bytes);
   const out = await PDFDocument.create();
   const [pg] = await out.copyPages(src, [hit.pageIndex]);
   out.addPage(pg);

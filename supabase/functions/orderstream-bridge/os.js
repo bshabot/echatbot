@@ -37,6 +37,15 @@ export async function shipOrder(client, job, { dry }) {
   }
   const method = SHIP_CODE[job.ship_method] ?? (Object.values(SHIP_CODE).includes(job.ship_method) ? job.ship_method : null);
   if (!job.tracking || !method) throw new Error('missing tracking or unknown ship_method ' + job.ship_method);
+  // Last safeguard before telling Signet it shipped: the label we printed must match the method the order requested.
+  const reqRaw = String(job.detail?.requested_method || '').trim();
+  const reqCode = { 'ups ground': '03', 'ups next day air saver': '13', 'ups next day air': '01' }[reqRaw.replace(/,\s*signature required$/i, '').trim().toLowerCase()];
+  if (!reqCode) throw new Error(`ship check: requested method "${reqRaw || 'none recorded'}" is not one we can verify. Check the order on OrderStream.`);
+  const tracked = /^1Z/i.test(job.tracking) ? job.tracking.slice(8, 10) : null;
+  const RANK = { '03': 1, '13': 2, '01': 3 };
+  // A label FASTER than requested is a deliberate upgrade and is fine; slower or unknown is refused.
+  if (!tracked || !RANK[tracked] || RANK[tracked] < RANK[reqCode]) throw new Error(`ship check: order asked for "${reqRaw}" (service ${reqCode}) but label ${job.tracking} is service ${tracked ?? 'unknown'}. Void it and make a new label.`);
+  if (SHIP_CODE[tracked] !== method) throw new Error(`ship check: ship method ${job.ship_method} does not match the label's service (${tracked}).`);
   const o = `order(${job.order_id})`;
   set(out, `${o}.shipmentdate`, today());
   set(out, `${o}.box(1).trackingnumber`, job.tracking);
@@ -80,6 +89,23 @@ export async function invoiceOrder(client, job, { dry }) {
   if (!ok(r) && still) throw new Error(`Invoice: unrecognized response (HTTP ${r.status}, ${r.location || 'no redirect'}) and order still on list: ` + cheerio.load(r.text || '')('body').text().replace(/\s+/g,' ').trim().slice(0,300));
   if (ok(r) && still) throw new Error('Invoice accepted but order still on list');
   return { done: true, invoice_number: num };
+}
+
+// An order someone already invoiced by hand is not on Needs Invoicing. Read the invoice back off the order page
+// (Substatus Invoiced + the Invoice event's message) so we record it instead of failing. Returns null if it is not invoiced.
+export async function recordedInvoice(client, job) {
+  const html = await client.get(`gotoOrderRealmDisplay.do?orderid=${job.order_id}&action=web_view`);
+  const $ = cheerio.load(html);
+  const text = $('body').text().replace(/\s+/g, ' ');
+  if (!/Substatus\s*Invoiced/i.test(text)) return null;
+  const link = $('a').filter((_, a) => $(a).text().trim() === 'Invoice' && /openEventWindow/.test($(a).attr('href') || '')).first();
+  const url = ((link.attr('href') || '').match(/openEventWindow\(\s*['"]([^'"]+)['"]/) || [])[1];
+  if (!url) return null;
+  const msg = cheerio.load(await client.get(rel(url.replace(/&amp;/g, '&')))).root().text().replace(/\s+/g, ' ');
+  const number = (msg.match(/Invoice Number\s*(\d{6,})/i) || [])[1];
+  const po = (msg.match(/PO Number\s*(\d+)/i) || [])[1];
+  if (!number || (po && job.po_number && po !== String(job.po_number))) return null;
+  return { invoice_number: number, total: (msg.match(/Invoice Total\s*([\d.,]+)/i) || [])[1] ?? null };
 }
 
 const INV_URL = 'gotoUpdateInventorySearch.do?start_row=1&searchType=invQuickSearch&new=1&merchantList=signetjewelers';

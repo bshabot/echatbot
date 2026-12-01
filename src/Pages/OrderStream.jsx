@@ -520,6 +520,7 @@ export default function OrderStream() {
   const [batches, setBatches] = useState([]); // [{ key, at, oldest, trackings }] newest first
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(null);
+  const [poText, setPoText] = useState("");
   const loadBatches = useCallback(async () => {
     const { data } = await supabase.from("ups_labels").select("tracking, created_at").is("voided_at", null).order("created_at", { ascending: false }).limit(500);
     const out = [];
@@ -566,6 +567,24 @@ export default function OrderStream() {
       const stamp = b.key;
       const pk = await packetPdf(supabase, boxes, `Zales dropship print packet ${stamp}.pdf`);
       if (pk.missing.length) setNote({ kind: "err", text: `Packing slip not found for PO ${pk.missing.join(", ")}.` });
+    } catch (e) {
+      setNote({ kind: "err", text: e.message });
+    } finally {
+      setBatchBusy(null);
+    }
+  }
+
+  // Packet (label + packing slip) for just the POs typed in. Refuses if any slip is missing, like every packet.
+  async function printPoList() {
+    setNote(null); setBatchBusy("pos");
+    try {
+      const want = new Set((poText.match(/\d{6,}/g) || []));
+      if (!want.size) throw new Error("Type or paste PO numbers first.");
+      const jobs = rows.filter((r) => want.has(String(r.po_number)) && r.tracking);
+      const gone = [...want].filter((po) => !jobs.some((r) => String(r.po_number) === po));
+      if (gone.length) throw new Error(`No labeled order found for PO ${gone.join(", ")}.`);
+      const boxes = await boxesFromStored(supabase, jobs);
+      await packetPdf(supabase, boxes, `Zales dropship print packet (${jobs.length} POs).pdf`);
     } catch (e) {
       setNote({ kind: "err", text: e.message });
     } finally {
@@ -659,6 +678,12 @@ export default function OrderStream() {
                   </div>
                 );
               })}
+              <div className="mt-2 flex items-center gap-2 border-t pt-2">
+                <input value={poText} onChange={(e) => setPoText(e.target.value)} placeholder="Paste PO numbers (any separator)" className="w-80 rounded border px-2 py-1" />
+                <button onClick={printPoList} disabled={batchBusy === "pos" || !poText.trim()} className="inline-flex items-center gap-1 text-blue-600 hover:underline disabled:text-gray-400">
+                  <FileText size={12} /> {batchBusy === "pos" ? "Building..." : "Print packet for these POs"}
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -731,6 +756,7 @@ export default function OrderStream() {
               <th className="p-2">Order date</th>
               <th className="p-2">Items</th>
               <th className="p-2">Ship to</th>
+              <th className="p-2">Ship method</th>
               <th className="p-2">Status</th>
               <th className="p-2">Tracking</th>
               <th className="p-2">Invoice</th>
@@ -739,7 +765,7 @@ export default function OrderStream() {
           <tbody>
             {tableRows.map((r) => r.__header ? (
               <tr key={`batch-${r.key}`} className="border-t-2 border-blue-200 bg-blue-50">
-                <td colSpan={7} className="p-2 text-sm">
+                <td colSpan={8} className="p-2 text-sm">
                   <span className="font-medium">Synced {batchLabel(r.key)}</span>
                   <span className="ml-2 text-gray-600">{r.n} order{r.n === 1 ? "" : "s"} in this batch</span>
                   <span className="ml-3 text-xs">
@@ -795,6 +821,11 @@ export default function OrderStream() {
                     {[r.ship_to?.city, r.ship_to?.state, r.ship_to?.zip].filter(Boolean).join(", ")}
                   </div>
                 </td>
+                <td className="p-2 text-xs">
+                  {r.detail?.requested_method
+                    ? <span className={/^ups ground$/i.test(r.detail.requested_method) ? "text-gray-700" : "rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900"}>{r.detail.requested_method}</span>
+                    : <span className="text-gray-400">not loaded</span>}
+                </td>
                 <td className="p-2">
                   <span className={`rounded border px-2 py-0.5 text-xs ${CHIP[r.status] ?? CHIP.new}`}>{r.status.replace("_", " ")}</span>
                   {r.error && <div className="mt-1 max-w-xs text-xs text-red-600">{r.error}</div>}
@@ -840,14 +871,14 @@ export default function OrderStream() {
               </tr>
               {open.has(r.order_id) && (
                 <tr className="border-t">
-                  <td colSpan={tab === "new" ? 8 : 7} className="p-0"><OrderDetail r={r} /></td>
+                  <td colSpan={tab === "new" ? 9 : 8} className="p-0"><OrderDetail r={r} /></td>
                 </tr>
               )}
               </Fragment>
             ))}
             {!shown.length && !loading && (
               <tr>
-                <td colSpan={8} className="p-6 text-center text-gray-500">
+                <td colSpan={9} className="p-6 text-center text-gray-500">
                   {{ new: "No new orders.", labeled: "Nothing waiting.", attention: "Nothing needs attention.", shipped: "Nothing shipped yet." }[tab]}
                 </td>
               </tr>

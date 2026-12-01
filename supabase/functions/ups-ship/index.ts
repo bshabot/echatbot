@@ -181,8 +181,10 @@ function validateZalesCustomer(body: any) {
   if (!CUSTOMER_SERVICES.includes(service)) {
     throw new Error(`service ${service} is not allowed for zales_customer (use 03 Ground, 13 Next Day Air Saver or 01 Next Day Air)`);
   }
-  if (body.noSignature !== undefined || body.signature !== undefined) {
-    throw new Error("signature options are not allowed for zales_customer (no signature on residential)");
+  // Default is no signature on residential. The only allowed override is signature:true, which the PLM sends when the
+  // Signet order itself says "Signature Required" (regular signature, DCISType 2; adult signature stays disallowed).
+  if (body.noSignature !== undefined || (body.signature !== undefined && typeof body.signature !== "boolean")) {
+    throw new Error("only signature:true is allowed for zales_customer (set when the order requests Signature Required)");
   }
   const c = body.customerShipTo;
   if (!c?.name || !c?.address1 || !c?.city || !c?.state || !c?.zip) {
@@ -295,7 +297,7 @@ async function createShipment(body: any) {
   if (boxes.length > 20) throw new Error("UPS caps one shipment at 20 packages — split the batch");
   const service = String(body.service || (preset.customer ? "03" : "02"));
   // signature: presets decide the default, body.noSignature can force it off.
-  const noSignature = body.noSignature === true ? true : !!preset.noSignature;
+  const noSignature = body.signature === true && presetName === "zales_customer" ? false : (body.noSignature === true ? true : !!preset.noSignature);
 
   for (const b of boxes) {
     const w = num(b.weightLbs, 20);
@@ -396,7 +398,21 @@ async function createShipment(body: any) {
       if (error) throw new Error("label store: " + error.message);
     }
   }
-  return { test, shipmentId, service, packages, charges: res.ShipmentCharges ?? null };
+  // Check what UPS actually issued against what we asked for. The service code is embedded in a 1Z tracking number (chars 9-10).
+  // Signature is checked on the request we sent (UPS does not echo it back).
+  const sentSig = (payload.ShipmentRequest.Shipment.Package as any[]).every((pk: any) => pk.PackageServiceOptions?.DeliveryConfirmation?.DCISType === "2");
+  const sentNoSig = (payload.ShipmentRequest.Shipment.Package as any[]).every((pk: any) => !pk.PackageServiceOptions?.DeliveryConfirmation);
+  if (presetName === "zales_customer" && ((body.signature === true && !sentSig) || (body.signature !== true && !sentNoSig))) {
+    throw new Error("label check failed: signature option sent to UPS does not match what the order requested");
+  }
+  for (const p of packages) {
+    const code = /^1Z/i.test(p.tracking || "") ? String(p.tracking).slice(8, 10) : null;
+    if (!test && code && code !== service) {
+      throw new Error(`label check failed: asked UPS for service ${service} but tracking ${p.tracking} is service ${code}. The label is stored; VOID it in the PLM before using it.`);
+    }
+  }
+
+  return { test, shipmentId, service, signature: !noSignature, packages, charges: res.ShipmentCharges ?? null };
 }
 
 async function voidShipment(body: any) {

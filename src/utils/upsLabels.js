@@ -27,12 +27,12 @@ export function loadJsPdf() {
   return jsPdfPromise;
 }
 
-export async function createUpsLabels(supabase, { boxes, service = "02", test = false, shipToPreset = "zales", attention, customerShipTo }) {
+export async function createUpsLabels(supabase, { boxes, service = "02", test = false, shipToPreset = "zales", attention, customerShipTo, signature }) {
   await loadJsPdf(); // fail before UPS, never after
   const release = holdReload(); // don't let a reload eat the tracking numbers
   try {
     const { data, error } = await supabase.functions.invoke("ups-ship", {
-      body: { action: "create", boxes, service, test, shipToPreset, ...(attention ? { attention } : {}), ...(customerShipTo ? { customerShipTo } : {}) },
+      body: { action: "create", boxes, service, test, shipToPreset, ...(attention ? { attention } : {}), ...(customerShipTo ? { customerShipTo } : {}), ...(signature ? { signature: true } : {}) },
     });
     if (error) throw new Error(error.message || "ups-ship failed");
     if (data?.error) throw new Error(data.error);
