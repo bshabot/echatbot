@@ -75,7 +75,7 @@ export function buildCreditMemoPayload(deduction, memo, overrides = {}) {
     ...(po.po ? { po_number: po.po } : {}),
     memo: memoText,
     ...(overrides.txnDate ? { txn_date: overrides.txnDate } : {}),
-    lines: [{ item: QB_CHARGEBACK_ITEM, amount: qbAmount(amount), description: `Signet ref ${reference}` }],
+    lines: [{ item: QB_CHARGEBACK_ITEM, amount: qbAmount(amount), description: memoText }], // memo and description are the same text
   };
   return {
     ok: errors.length === 0, errors, number: n.number, suggestion: n.suggestion, tooLong: n.tooLong, payload,
@@ -107,7 +107,7 @@ export function buildRepaymentSoPayload(deduction, rpLine, overrides = {}) {
     ...(po.po ? { po_number: po.po } : {}),
     memo: memoText,
     ...(overrides.txnDate ? { txn_date: overrides.txnDate } : {}),
-    lines: [{ item: QB_CHARGEBACK_ITEM, amount: qbAmount(amount), description: `Signet ref ${rpRef}` }],
+    lines: [{ item: QB_CHARGEBACK_ITEM, amount: qbAmount(amount), description: memoText }],
   };
   return {
     ok: errors.length === 0, errors, number: n.number, suggestion: n.suggestion, tooLong: n.tooLong, payload,
@@ -295,5 +295,35 @@ export function autoPromptText(plan, { examples = 5 } = {}) {
     willPost: `Will post as credit memos: ${nums}${more}.`,
     review,
     waiting: plan.waiting > 0 ? `${plan.waiting} more are waiting (limit ${AUTO_CAP} per run). Use "Post eligible now" afterwards.` : "",
+  };
+}
+
+// ── editing the memo of a credit memo that is already in QuickBooks ─────────
+// Memo and description are the same text: one new text becomes the header Memo AND the Chargebacks line Desc.
+export const QB_MEMO_MAX = 4095;
+
+/** { ok, errors, memo, description, changed } for a typed replacement. `current` = the memo QuickBooks has now. */
+export function memoEditPlan(current, text) {
+  const memo = clean(text), errors = [];
+  if (!memo) errors.push("Memo is required");
+  if (memo.length > QB_MEMO_MAX) errors.push(`Memo too long for QuickBooks (max ${QB_MEMO_MAX})`);
+  return { ok: errors.length === 0, errors, memo, description: memo, changed: memo !== clean(current) };
+}
+
+/** Turn a connector error ({ status, detail, message }) into { kind, message } for the dialog. */
+export function memoEditError(e) {
+  const detail = e?.detail, text = typeof detail === "string" ? detail : detail?.message || "";
+  if (e?.status === 404 && (detail === "Not Found" || !text)) return { kind: "old", message: "The QuickBooks connector is too old for this (it needs 0.13.0). Ask for it to be redeployed. Nothing was changed." };
+  if (e?.status === 404) return { kind: "missing", message: "QuickBooks can't find that credit memo any more. Nothing was changed." };
+  if (e?.status === 409) return { kind: "conflict", message: `${text || "The credit memo changed in QuickBooks."} Close this and open it again. Nothing was changed.` };
+  return { kind: "other", message: e?.message || "QuickBooks refused the update." };
+}
+
+/** What we save locally after a successful update: the page memo = the text, plus the log line. */
+export function memoEditSaved(d, newText, { who, at }) {
+  const text = clean(newText), old = clean(d?.note);
+  return {
+    patch: { note: text, updated_at: at },
+    log: { vim_invoice: d.vim_invoice, who: who || null, at, from_value: `memo: ${old.slice(0, 300)}`, to_value: `qb memo updated: ${text.slice(0, 300)}` },
   };
 }

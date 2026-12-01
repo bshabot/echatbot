@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   qbNumberFor, buildCreditMemoPayload, buildRepaymentSoPayload, alreadyPostedMessage, duplicateState,
   idempotencyKeyFor, savedFieldsAfterCreate, txnIdOf, repaymentEligibility, TOO_LONG_MSG, NO_PO_NOTE,
-  autoEligible, autoSkipReason, autoCmNumber, planAutoPost, runAutoPost, groupSkipped, AUTO_CAP, autoPromptText,
+  memoEditPlan, memoEditError, memoEditSaved, autoEligible, autoSkipReason, autoCmNumber, planAutoPost, runAutoPost, groupSkipped, AUTO_CAP, autoPromptText,
 } from "../src/utils/signetQbPost.js";
 
 const CB = { vim_invoice: "9001", reference: "CB01520871", po_number: "156490", amount: 1072.26 };
@@ -38,7 +38,7 @@ test("credit memo for CB01520871: exact payload", () => {
     ref_number: "CB01520871",
     po_number: "156490",
     memo: "Price variance | Signet ref CB01520871",
-    lines: [{ item: "Chargebacks", amount: "1072.26", description: "Signet ref CB01520871" }],
+    lines: [{ item: "Chargebacks", amount: "1072.26", description: "Price variance | Signet ref CB01520871" }], // description == memo
   });
   assert.equal(r.payload.dry_run, undefined); // the caller decides dry-run, the builder never sends false
   assert.match(r.preview.text, /Credit memo CB01520871/);
@@ -101,7 +101,7 @@ test("repayment sales order: shape, number rule, memo", () => {
   assert.equal(r.payload.ref_number, "CB01520871");
   assert.equal(r.payload.po_number, "156490");
   assert.equal(r.payload.memo, "Repayment of CB01520871 (CB01520871RP)");
-  assert.deepEqual(r.payload.lines, [{ item: "Chargebacks", amount: "1072.26", description: "Signet ref CB01520871RP" }]);
+  assert.deepEqual(r.payload.lines, [{ item: "Chargebacks", amount: "1072.26", description: "Repayment of CB01520871 (CB01520871RP)" }]);
   assert.match(r.preview.text, /Sales order/);
 });
 
@@ -280,4 +280,37 @@ test("after posting, the row is still eligible-looking for the list but never re
   const p = planAutoPost([posted, ded({ vim_invoice: "2", reference: "CB01520872" })], []);
   assert.deepEqual(p.toPost.map((x) => x.number), ["CB01520872"]); // already in QB: excluded from further posting
   assert.equal(p.skipped.length, 0);
+});
+
+test("memo and description are always the same text on new credit memos and repayment SOs", () => {
+  for (const m of ["", "Price variance"]) {
+    const r = buildCreditMemoPayload(CB, m);
+    assert.equal(r.payload.lines[0].description, r.payload.memo);
+  }
+  assert.equal(buildCreditMemoPayload(CB, "").payload.lines[0].description, "Signet ref CB01520871");
+  const so = buildRepaymentSoPayload(CB, RP, { number: "CB01520871" });
+  assert.equal(so.payload.lines[0].description, so.payload.memo);
+});
+
+test("memoEditPlan: Memo and Description are the same new text", () => {
+  const p = memoEditPlan("Signet ref CB01520871", "  Price variance - PO 156490 ");
+  assert.deepEqual(p, { ok: true, errors: [], memo: "Price variance - PO 156490", description: "Price variance - PO 156490", changed: true });
+  assert.equal(memoEditPlan("same", " same ").changed, false);
+  assert.equal(memoEditPlan("x", "  ").ok, false);
+  assert.equal(memoEditPlan("x", "a".repeat(4096)).ok, false);
+  assert.equal(memoEditPlan("x", "a".repeat(4095)).ok, true);
+});
+
+test("memoEditError: connector too old, missing, conflict, other", () => {
+  assert.equal(memoEditError({ status: 404, detail: "Not Found" }).kind, "old");
+  assert.match(memoEditError({ status: 404, detail: "Not Found" }).message, /0\.13\.0/);
+  assert.equal(memoEditError({ status: 404, detail: "credit memo 5 not found in QuickBooks" }).kind, "missing");
+  assert.equal(memoEditError({ status: 409, detail: { message: "changed since the preview; nothing was written" } }).kind, "conflict");
+  assert.equal(memoEditError({ status: 502, message: "QB API 502 ..." }).message, "QB API 502 ...");
+});
+
+test("memoEditSaved: local memo = the text, with a log line", () => {
+  const s = memoEditSaved({ vim_invoice: "9", note: "old" }, " new text ", { who: "a@b.c", at: "T" });
+  assert.deepEqual(s.patch, { note: "new text", updated_at: "T" });
+  assert.deepEqual(s.log, { vim_invoice: "9", who: "a@b.c", at: "T", from_value: "memo: old", to_value: "qb memo updated: new text" });
 });

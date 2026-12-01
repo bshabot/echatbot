@@ -4,6 +4,7 @@ import { sum, DEDUCTION_LABEL } from "../../utils/signetAp";
 import { disputedSubtitle, filterDeductions, fmtMd, fmtMdy, forText, groupByPoType, isInQb, lineItemRows, markDoneConfirm, pruneSelection, repaymentLine, repaymentsComing, repaymentsSubtitle, selectionState, toggleItems } from "../../utils/signetApView";
 import { repaymentEligibility } from "../../utils/signetQbPost";
 import QbPostDialog from "./QbPostDialog";
+import QbMemoDialog from "./QbMemoDialog";
 import { Chip, MemoBox, SubTabs, ViewSwitch, btnDanger, btnOutline, btnPrimary, cardCls, headCls, money, rowCls } from "./ui";
 
 const SUBS = ["new", "disputed", "done"];
@@ -15,7 +16,7 @@ const Check = ({ state, onChange, label }) => <input type="checkbox" aria-label=
 const stop = (e) => e.stopPropagation();
 const OFF_TIP = "Turn on the QuickBooks integration in Settings first";
 
-function Detail({ d, rowsByVim, dedByVim, qbEnabled, onRepay, onDispute, onUndispute }) {
+function Detail({ d, rowsByVim, dedByVim, qbEnabled, onRepay, onDispute, onUndispute, onEditMemo }) {
   const row = rowsByVim.get(d.vim_invoice), rp = d.repayment_vim_invoice ? rowsByVim.get(d.repayment_vim_invoice) : null;
   const inv = d.linked_invoice ? [...rowsByVim.values()].find((r) => r.vendor_invoice === d.linked_invoice && r.type !== "CREDIT") : null;
   const before = d.charged_before_of ? dedByVim.get(d.charged_before_of) : null;
@@ -35,7 +36,7 @@ function Detail({ d, rowsByVim, dedByVim, qbEnabled, onRepay, onDispute, onUndis
       <Item k="Charged before">{before ? `${before.reference} (${money(before.amount)})` : d.charged_before_of}</Item>
       <Item k="Status">{d.status}{d.status === "done" ? ` (${doneLabel(d)})` : ""}{d.status !== "new" && <><br />{d.status === "done" ? <button onClick={() => onDispute([d])} className={`${btnDanger} !min-h-[36px] !px-3`} title="We are contesting this back to Signet">Dispute</button> : <button onClick={() => onUndispute([d])} className={`${btnOutline} !min-h-[36px] !px-3`}>Back to New</button>}</>}</Item>
       <Item k="Follow up">{d.follow_up_date}</Item>
-      <Item k="QuickBooks credit memo">{d.qb_cm_ref ? <Chip tone="green" title={d.qb_posted_at ? `Added ${d.qb_posted_at.slice(0, 10)} by ${d.qb_posted_by || "?"}` : ""}>In QuickBooks {d.qb_cm_ref}</Chip> : ""}</Item>
+      <Item k="QuickBooks credit memo">{d.qb_cm_ref ? <Chip tone="green" title={d.qb_posted_at ? `Added ${d.qb_posted_at.slice(0, 10)} by ${d.qb_posted_by || "?"}` : ""}>In QuickBooks {d.qb_cm_ref}</Chip> : ""}{d.qb_cm_ref && <><br /><button disabled={!qbEnabled} title={qbEnabled ? "Change the memo (and description) of this credit memo in QuickBooks" : OFF_TIP} onClick={() => onEditMemo(d)} className={`${btnOutline} !min-h-[36px] !px-3`}>Edit memo in QB</button></>}</Item>
       <Item k="QuickBooks repayment">{d.qb_repayment_ref ? <Chip tone="green">Repayment added to QB {d.qb_repayment_ref}</Chip> : repayBtn(d, rp, qbEnabled, onRepay)}</Item>
     </div>
   );
@@ -60,7 +61,7 @@ function Flags({ items, dedByVim }) {
   );
 }
 
-function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qbEnabled, onAdd, onRepay, selectable, selected, onToggle }) {
+function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qbEnabled, onAdd, onRepay, onEditMemo, selectable, selected, onToggle }) {
   const [open, setOpen] = useState(false);
   const [det, setDet] = useState(null);
   const single = g.count === 1;
@@ -81,9 +82,10 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qb
         <span className="text-[#4b5563]">{fmtMd(latest)}</span>
         <span onClick={stop}><MemoBox value={memo} onSave={(v) => onNote(g.items, v)} /></span>
         <span className="flex justify-end gap-2" onClick={stop}>
-          {sub === "done" ? <><Chip tone="green" title="Signet repaid this charge. The original chargeback is closed.">{"✓ "}{done}</Chip>{g.items.some((d) => d.qb_cm_ref) && <Chip tone="green" title="Credit memo in QuickBooks">In QuickBooks {g.items.map((d) => d.qb_cm_ref).filter(Boolean).join(", ")}</Chip>}<button onClick={() => onDispute(g.items)} className={btnDanger} title="We are contesting this back to Signet. It moves to Disputed.">Dispute</button></> : (
+          {sub === "done" ? <><Chip tone="green" title="Signet repaid this charge. The original chargeback is closed.">{"✓ "}{done}</Chip>{g.items.some((d) => d.qb_cm_ref) && <Chip tone="green" title="Credit memo in QuickBooks">In QuickBooks {g.items.map((d) => d.qb_cm_ref).filter(Boolean).join(", ")}</Chip>}{single && g.items[0].qb_cm_ref && <button disabled={!qbEnabled} onClick={() => onEditMemo(g.items[0])} aria-label="Edit memo in QB" title="Edit memo in QB" className="px-1 text-base disabled:opacity-40">&#9998;</button>}<button onClick={() => onDispute(g.items)} className={btnDanger} title="We are contesting this back to Signet. It moves to Disputed.">Dispute</button></> : (
             <>
               {inQbRefs.length > 0 && <Chip tone="green" title={`Credit memo in QuickBooks: ${inQbRefs.join(", ")}`}>In QuickBooks {inQbRefs.length === 1 && single ? inQbRefs[0] : `${inQbRefs.length} of ${g.count}`}</Chip>}
+              {single && inQbRefs.length === 1 && <button disabled={!qbEnabled} onClick={() => onEditMemo(g.items[0])} aria-label="Edit memo in QB" title="Edit memo in QB" className="px-1 text-base disabled:opacity-40">&#9998;</button>}
               {!allInQb && <span title={qbEnabled ? "Preview, then create one credit memo per chargeback in QuickBooks" : OFF_TIP} className="inline-block"><button disabled={!qbEnabled} onClick={() => onAdd(g.items)} className={`${btnPrimary} px-4 disabled:cursor-not-allowed disabled:opacity-40`}>Add to QB</button></span>}
               {sub === "new" && <button onClick={() => onDispute(g.items)} className={btnDanger}>Dispute</button>}
               {sub === "disputed" && <button onClick={() => onUndispute(g.items)} className={btnOutline} title="Take the dispute back: the chargeback returns to New">Back to New</button>}
@@ -101,7 +103,7 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qb
                   <span className="text-[#4b5563]">{fmtMd(rowsByVim.get(d.vim_invoice)?.posting_date)}</span><Flags items={[d]} dedByVim={dedByVim} />
                 </div>
               )}
-              {(single || det === d.vim_invoice) && <Detail d={d} rowsByVim={rowsByVim} dedByVim={dedByVim} qbEnabled={qbEnabled} onRepay={onRepay} onDispute={onDispute} onUndispute={onUndispute} />}
+              {(single || det === d.vim_invoice) && <Detail d={d} rowsByVim={rowsByVim} dedByVim={dedByVim} qbEnabled={qbEnabled} onRepay={onRepay} onDispute={onDispute} onUndispute={onUndispute} onEditMemo={onEditMemo} />}
             </Fragment>
           ))}
         </div>
@@ -110,12 +112,13 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qb
   );
 }
 
-export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUndispute, onNote, onMarkDone, qbEnabled = false, onQbPreview, onQbCreate, view = "grouped", onView }) {
+export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUndispute, onNote, onMarkDone, qbEnabled = false, onQbPreview, onQbCreate, memoEdit, view = "grouped", onView }) {
   const [sub, setSub] = usePersistedState("signetap.cb.sub", "new", (v) => SUBS.includes(v));
   const [q, setQ] = useState("");
   const [limit, setLimit] = useState(150);
   const [sel, setSel] = useState(() => new Set()); // selected vim_invoice ids
   const [confirmDone, setConfirmDone] = useState(null); // text of the "not in QuickBooks yet" question
+  const [memoDlg, setMemoDlg] = useState(null); // the chargeback whose QuickBooks memo is being edited
   const [dlg, setDlg] = useState(null); // { kind: "cm" | "so", items: [{ d, rp }] }
   const addCm = (items) => setDlg({ kind: "cm", items: items.filter((d) => !d.qb_txn_id && !d.qb_cm_ref).map((d) => ({ d, rp: null })) });
   const addSo = (d, rp) => setDlg({ kind: "so", items: [{ d, rp }] });
@@ -179,11 +182,12 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
       <div className="overflow-x-auto">
         <div className="min-w-[1000px]">
           <div className={`${gridOf(selectable)} ${headCls}`}>{selectable && <Check state={selectionState(selection, listItems)} onChange={() => onToggle(listItems)} label="Select all shown" />}<span>Type / for</span><span>PO</span><span className="text-right">Amount</span><span>Date</span><span>Memo</span><span /></div>
-          {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onUndispute={onUndispute} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} />)}
+          {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onUndispute={onUndispute} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} onEditMemo={setMemoDlg} />)}
           {!list.length && <div className="py-8 text-center text-gray-400">{filtered ? "No chargebacks match this search." : sub === "new" ? "Nothing new. Everything is handled." : "Nothing here."}</div>}
           {list.length > limit && <button onClick={() => setLimit(limit + 150)} className="mt-2 min-h-[44px] text-sm text-[#1d4ed8] underline">Show more ({list.length - limit} more rows)</button>}
         </div>
       </div>
+      {memoDlg && memoEdit && <QbMemoDialog d={memoDlg} enabled={qbEnabled} onClose={() => setMemoDlg(null)} onLoad={memoEdit.load} onPreview={memoEdit.preview} onUpdate={memoEdit.update} />}
       {dlg && dlg.items.length > 0 && <QbPostDialog kind={dlg.kind} items={dlg.items} enabled={qbEnabled} onClose={() => setDlg(null)} onPreview={onQbPreview} onCreate={onQbCreate} />}
     </div>
   );

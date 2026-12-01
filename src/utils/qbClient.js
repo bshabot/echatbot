@@ -750,6 +750,22 @@ export function createRepaymentSalesOrder(payload, { dryRun = true, idempotencyK
   return qbFetch("/sales-orders", { method: "POST", body: { ...payload, dry_run: !real }, headers });
 }
 
+/**
+ * POST /credit-memos/{txn_id}/update — set the credit memo's Memo AND its Chargebacks line description to `memo`
+ * (the same text). DRY RUN by default: the connector returns current vs new and the exact qbXML and changes
+ * nothing. A real update (`dryRun: false`) needs `expectedEditSequence` from the dry run; the connector answers 409
+ * if the credit memo changed since. GATED: no-op unless the QB integration is on. A 404 "Not Found" means the
+ * connector is older than 0.13.0.
+ */
+export async function updateCreditMemoMemo(txnId, memo, { settings, dryRun = true, expectedEditSequence, idempotencyKey } = {}) {
+  if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off" };
+  if (!txnId) throw new QbError("updateCreditMemoMemo: the QuickBooks transaction id is required");
+  const real = dryRun === false;
+  const body = { memo, dry_run: !real, ...(real ? { expected_edit_sequence: expectedEditSequence } : {}) };
+  const headers = real && idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined;
+  return qbFetch(`/credit-memos/${encodeURIComponent(txnId)}/update`, { method: "POST", body, headers });
+}
+
 /** Gated wrapper: no-op unless the QB integration is on in Settings. kind: "cm" | "so". */
 export async function postSignetDocument(kind, payload, { settings, dryRun = true, idempotencyKey } = {}) {
   if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off" };

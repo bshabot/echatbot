@@ -6,8 +6,8 @@ import usePersistedState from "../../Hooks/usePersistedState";
 import { useSupabase } from "../SupaBaseProvider";
 import { useAlert } from "../Alerts/AlertContext";
 import { useGenericStore } from "../../store/VendorStore";
-import { fetchQbArTxns, findCreditMemo, findSalesOrder, isQbEnabled, isUnknownOutcome, postSignetDocument } from "../../utils/qbClient";
-import { AUTO_CAP, autoCmNumber, buildCreditMemoPayload, duplicateState, groupSkipped, idempotencyKeyFor, planAutoPost, runAutoPost, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
+import { fetchQbArTxns, findCreditMemo, findSalesOrder, isQbEnabled, isUnknownOutcome, postSignetDocument, updateCreditMemoMemo } from "../../utils/qbClient";
+import { memoEditSaved, AUTO_CAP, autoCmNumber, buildCreditMemoPayload, duplicateState, groupSkipped, idempotencyKeyFor, planAutoPost, runAutoPost, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
 import {
   parseSignetExport, diffSignetRows, derivePaymentRuns, deriveDeductions, planDeductionWrites, planRunWrites, qbInvoicesFrom, qbWindowStart, splitByDataStart, DATA_START, applyDataStart,
 } from "../../utils/signetAp";
@@ -177,6 +177,30 @@ export default function useSignetAp() {
     }
   };
 
+  // ── Edit the memo of a credit memo already in QuickBooks (memo == description). Dry run first, explicit confirm. ──
+  const loadCmForMemo = async (d) => {
+    const cm = await findCreditMemo(d.qb_cm_ref);
+    return cm ? { txnId: d.qb_txn_id || cm.txn_id, memo: cm.memo || "", ref: cm.ref_number } : null;
+  };
+  const previewMemoEdit = useCallback((txnId, memo) => updateCreditMemoMemo(txnId, memo, { settings, dryRun: true }), [settings]);
+  const updateMemoInQb = async (d, txnId, memo, expectedEditSequence) => {
+    try {
+      const res = await updateCreditMemoMemo(txnId, memo, { settings, dryRun: false, expectedEditSequence });
+      if (res?.skipped) return { ok: false, message: "The QuickBooks integration is off in Settings." };
+      const at = new Date().toISOString(), s = memoEditSaved(d, memo, { who, at });
+      setData((st) => ({ ...st, deductions: st.deductions.map((x) => (x.vim_invoice === d.vim_invoice ? { ...x, note: s.patch.note } : x)) }));
+      let saveError = "";
+      const up = await supabase.from("signet_deductions").update(s.patch).eq("vim_invoice", d.vim_invoice);
+      if (up.error) saveError = up.error.message;
+      const lg = await supabase.from("signet_deduction_log").insert(s.log);
+      if (lg.error && !saveError) saveError = `log: ${lg.error.message}`;
+      return { ok: true, saveError };
+    } catch (e) {
+      if (isUnknownOutcome(e)) return { ok: false, unknown: true, message: `QuickBooks did not answer in time. The memo may or may not have changed. Check credit memo ${d.qb_cm_ref} in QuickBooks before trying again.` };
+      return { ok: false, error: e };
+    }
+  };
+
   // ── AUTO-POST after an upload (OFF unless switched on). Same safe path as the manual dialog:
   //    dry run -> must be valid with no duplicate -> re-check QB -> create with key cm:{ref} -> save ids + log.
   //    The first failure or unknown outcome stops the batch. Repayments are never auto-posted. ──
@@ -273,5 +297,5 @@ export default function useSignetAp() {
     return !error;
   };
 
-  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
+  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
 }
