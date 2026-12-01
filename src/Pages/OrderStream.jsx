@@ -303,6 +303,31 @@ export default function OrderStream() {
     }
   }
 
+  // A sync's own slip file is matched by download time; when none matches (OrderStream published the slips later),
+  // look each of the sync's POs up in all stored slip files and download them together as one PDF.
+  async function downloadSyncSlips(key) {
+    setNote(null);
+    try {
+      const pos = [...new Set(rows.filter((r) => r.first_seen_at === key).map((r) => String(r.po_number)).filter(Boolean))];
+      const { PDFDocument } = await import("pdf-lib");
+      const out = await PDFDocument.create();
+      const missing = [];
+      for (const po of pos) {
+        const res = await packingSlipPdf(supabase, po);
+        if (res.missing) { missing.push(po); continue; }
+        const src = await PDFDocument.load(res.bytes);
+        const [pg] = await out.copyPages(src, [0]);
+        out.addPage(pg);
+      }
+      if (!out.getPageCount()) { setNote({ kind: "err", text: `No stored packing slip found for PO ${missing.join(", ")}.` }); return; }
+      const url = URL.createObjectURL(new Blob([await out.save()], { type: "application/pdf" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = `Packing slips ${batchLabel(key)}.pdf`; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      if (missing.length) setNote({ kind: "err", text: `Packing slip not found for PO ${missing.join(", ")}.` });
+    } catch (e) { setNote({ kind: "err", text: "Packing slips: " + (e.message || e) }); }
+  }
+
   // Print one PO's Signet packing slip (pulled from the files OrderStream sent). Opens the print dialog.
   async function printSlip(r) {
     setNote(null);
@@ -780,7 +805,14 @@ export default function OrderStream() {
                       <button key={f.file_id} onClick={() => downloadSlip(f)} className="mr-3 inline-flex items-center gap-1 text-blue-700 hover:underline" title={`Fetched ${fmtTime(f.fetched_at)}`}>
                         <FileText size={12} /> Packing slip PDF
                       </button>
-                    )) : <span className="text-gray-500">No packing slip came with this sync</span>}
+                    )) : (
+                      <>
+                        <span className="mr-2 text-gray-500">No packing slip came with this sync</span>
+                        <button onClick={() => downloadSyncSlips(r.key)} className="inline-flex items-center gap-1 text-blue-700 hover:underline" title="Looks up each of this sync's POs in the stored slip files">
+                          <FileText size={12} /> Find slips by PO
+                        </button>
+                      </>
+                    )}
                   </span>
                 </td>
               </tr>
