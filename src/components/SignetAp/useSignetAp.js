@@ -41,8 +41,9 @@ export default function useSignetAp() {
   const [qb, setQb] = useState({ status: "idle", invoices: null, error: null });
   const [busy, setBusy] = useState("");
   // Auto-post settings: saved per browser (same mechanism as the page's other settings). OFF by default; "ask first" ON by default.
-  const [auto, setAuto] = usePersistedState("signetap.autopost", false, (v) => typeof v === "boolean");
-  const [askFirst, setAskFirst] = usePersistedState("signetap.autopost.ask", true, (v) => typeof v === "boolean");
+  // The question after every upload is the safety step. The only setting: skip the question (hands-off, default OFF).
+  // New key on purpose: the old "signetap.autopost" ON value must never silently turn into hands-off.
+  const [handsOff, setHandsOff] = usePersistedState("signetap.autopost.handsoff", false, (v) => typeof v === "boolean");
   const [autoPrompt, setAutoPrompt] = useState(null); // plan waiting for the "Post / Skip this time" answer
   const [autoResult, setAutoResult] = useState(null);
   const [autoBusy, setAutoBusy] = useState(false);
@@ -116,7 +117,7 @@ export default function useSignetAp() {
       for (const c of chunks(plan.logs, 500)) must(await supabase.from("signet_deduction_log").insert(c), "Saving log");
       await load();
       showAlert(`Signet export: ${d.inserts.length} new, ${d.updates.length} changed, ${d.touched.length} unchanged lines${parsed.skipped ? `, ${parsed.skipped} skipped (no Vim Invoice#)` : ""}${tooOld.length ? `, ${tooOld.length} skipped (before ${DATA_START})` : ""}. ${plan.inserts.length} new chargebacks.`);
-      autoAfterUpload.current?.(); // no-op unless auto-post is switched on
+      autoAfterUpload.current?.(); // asks "Post N chargebacks?" when there are eligible ones (no-op if QB is off)
     } catch (e) {
       err(`Upload failed: ${e.message}`);
     } finally {
@@ -226,18 +227,18 @@ export default function useSignetAp() {
     }
   };
   // Plan, then either ask ("Post / Skip this time") or go straight ahead when "ask first" is off.
-  const autoPostNow = async () => {
-    if (!auto || !isQbEnabled(settings)) return;
+  const autoPostNow = async ({ fromUpload = false } = {}) => {
+    if (!isQbEnabled(settings)) return;
     try {
       const planned = await planNow();
-      if (!planned.plan.toPost.length) { setAutoResult({ posted: [], skippedLater: [], stopped: null, notAttempted: 0, skipped: groupSkipped(planned.plan.skipped), waiting: planned.plan.waiting, empty: true }); return; }
-      if (askFirst) setAutoPrompt(planned);
-      else await runAuto(planned);
+      if (!planned.plan.toPost.length) { setAutoResult({ posted: [], skippedLater: [], stopped: null, notAttempted: 0, skipped: [], waiting: planned.plan.waiting, empty: true }); return; }
+      if (fromUpload && handsOff) await runAuto(planned);
+      else setAutoPrompt(planned);
     } catch (e) {
       err(`Auto-post couldn't start: ${e.message}`);
     }
   };
-  autoAfterUpload.current = autoPostNow; // always the latest closure (settings / toggles)
+  autoAfterUpload.current = () => autoPostNow({ fromUpload: true }); // always the latest closure (settings)
   const confirmAuto = async () => {
     const shown = autoPrompt;
     setAutoPrompt(null);
@@ -266,5 +267,5 @@ export default function useSignetAp() {
     return !error;
   };
 
-  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, autoPost: { on: auto, setOn: setAuto, askFirst, setAskFirst, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: autoPostNow, confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
+  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
 }

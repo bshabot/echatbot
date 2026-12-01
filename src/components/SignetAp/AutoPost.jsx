@@ -1,6 +1,6 @@
 // Auto-post controls for the Signet page: the on/off bar, the "Post / Skip this time" question, and the result summary.
 // The switches are saved per browser (usePersistedState). Nothing here talks to QuickBooks; useSignetAp does.
-import { AUTO_CAP, moneyText } from "../../utils/signetQbPost";
+import { AUTO_CAP, autoPromptText } from "../../utils/signetQbPost";
 import { btnOutline, btnPrimary } from "./ui";
 
 const box = "rounded-[10px] border px-4 py-3 text-sm";
@@ -9,21 +9,21 @@ export function AutoPostBar({ ap, qbEnabled }) {
   const off = !qbEnabled;
   return (
     <div className={`flex flex-wrap items-center gap-x-5 gap-y-1 ${box} border-[#e5e7eb] bg-[#f9fafb]`}>
-      <span className={`rounded border px-1.5 py-0.5 text-xs font-semibold ${ap.on && !off ? "border-emerald-300 bg-emerald-100 text-emerald-700" : "border-gray-300 bg-gray-100 text-gray-600"}`}>
-        Auto-post: {ap.on && !off ? "ON" : "OFF"}
+      <span className={`rounded border px-1.5 py-0.5 text-xs font-semibold ${ap.handsOff && !off ? "border-amber-300 bg-amber-100 text-amber-800" : "border-gray-300 bg-gray-100 text-gray-600"}`}>
+        {off ? "QuickBooks off" : ap.handsOff ? "Posts automatically after upload" : "Asks before posting"}
       </span>
-      <label className="flex min-h-[44px] items-center gap-2" title={off ? "Turn on the QuickBooks integration in Settings first" : ""}>
-        <input type="checkbox" checked={ap.on} disabled={off} onChange={(e) => ap.setOn(e.target.checked)} />
-        Auto-post chargebacks to QB after upload
-      </label>
-      {ap.on && (
-        <label className="flex min-h-[44px] items-center gap-2">
-          <input type="checkbox" checked={ap.askFirst} onChange={(e) => ap.setAskFirst(e.target.checked)} />
-          Ask me before posting
-        </label>
+      {off ? (
+        <span className="text-[13px] text-[#4b5563]">The QuickBooks integration is off in Settings, so chargebacks can&apos;t be posted from here.</span>
+      ) : (
+        <>
+          <label className="flex min-h-[44px] items-center gap-2">
+            <input type="checkbox" checked={ap.handsOff} onChange={(e) => ap.setHandsOff(e.target.checked)} />
+            Skip the question and post automatically after upload
+          </label>
+          <button onClick={ap.runNow} disabled={ap.busy} className="min-h-[44px] text-[13px] text-[#1d4ed8] underline disabled:opacity-50">{ap.busy ? "Posting…" : "Post eligible now"}</button>
+          <span className="text-xs text-[#4b5563]">After each upload you are asked before anything is posted. CB numbers that fit and LP late charges only (max {AUTO_CAP} per run); the rest stays here for review.</span>
+        </>
       )}
-      {ap.on && !off && <button onClick={ap.runNow} disabled={ap.busy} className="min-h-[44px] text-[13px] text-[#1d4ed8] underline disabled:opacity-50">{ap.busy ? "Posting…" : "Post eligible now"}</button>}
-      <span className="text-xs text-[#4b5563]">CB numbers that fit and LP late charges only (max {AUTO_CAP} per run). Everything else stays here for review.</span>
     </div>
   );
 }
@@ -31,17 +31,16 @@ export function AutoPostBar({ ap, qbEnabled }) {
 export function AutoPostConfirm({ ap }) {
   const p = ap.prompt?.plan;
   if (!p) return null;
+  const t = autoPromptText(p);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Post chargebacks to QuickBooks">
       <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl">
-        <div className="text-lg font-semibold">Will post {p.toPost.length} credit memo{p.toPost.length === 1 ? "" : "s"} totalling {moneyText(p.total)} to QuickBooks</div>
-        <div className="mt-2 text-sm text-[#4b5563]">
-          {p.toPost.slice(0, 8).map((x) => x.number).join(", ")}{p.toPost.length > 8 ? `, and ${p.toPost.length - 8} more` : ""}.
-          {p.waiting > 0 ? ` ${p.waiting} more are waiting (limit ${AUTO_CAP} per run); run again afterwards.` : ""}
-          {p.skipped.length > 0 ? ` ${p.skipped.length} will not be posted and stay for review.` : ""}
-        </div>
+        <div className="text-lg font-semibold">{t.title}</div>
+        <div className="mt-2 text-sm">{t.willPost}</div>
+        {t.review.length > 0 && <ul className="mt-2 list-disc pl-5 text-sm text-[#4b5563]">{t.review.map((l) => <li key={l}>{l}</li>)}</ul>}
+        {t.waiting && <div className="mt-2 text-sm text-[#4b5563]">{t.waiting}</div>}
         <div className="mt-5 flex justify-end gap-3">
-          <button onClick={ap.skip} className={btnOutline}>Skip this time</button>
+          <button onClick={ap.skip} className={btnOutline}>Not now</button>
           <button onClick={ap.confirm} className={btnPrimary}>Post</button>
         </div>
       </div>
@@ -57,7 +56,7 @@ export function AutoPostSummary({ ap }) {
   return (
     <div className={`${box} ${tone}`}>
       <div className="flex items-start justify-between gap-4">
-        <div className="font-semibold">{r.empty ? "Nothing to auto-post right now." : `Posted ${r.posted.length} to QuickBooks, ${need} need a look.`}</div>
+        <div className="font-semibold">{r.empty ? "No new chargebacks to post." : `Posted ${r.posted.length} to QuickBooks, ${need} need a look.`}</div>
         <button onClick={ap.dismiss} className="text-xs underline">Dismiss</button>
       </div>
       {r.posted.length > 0 && <div className="mt-1">Added to QB: {r.posted.slice(0, 12).map((x) => x.number).join(", ")}{r.posted.length > 12 ? `, and ${r.posted.length - 12} more` : ""}.</div>}

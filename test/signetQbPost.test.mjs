@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   qbNumberFor, buildCreditMemoPayload, buildRepaymentSoPayload, alreadyPostedMessage, duplicateState,
   idempotencyKeyFor, savedFieldsAfterCreate, txnIdOf, repaymentEligibility, TOO_LONG_MSG, NO_PO_NOTE,
-  autoEligible, autoSkipReason, autoCmNumber, planAutoPost, runAutoPost, groupSkipped, AUTO_CAP,
+  autoEligible, autoSkipReason, autoCmNumber, planAutoPost, runAutoPost, groupSkipped, AUTO_CAP, autoPromptText,
 } from "../src/utils/signetQbPost.js";
 
 const CB = { vim_invoice: "9001", reference: "CB01520871", po_number: "156490", amount: 1072.26 };
@@ -250,4 +250,25 @@ test("runAutoPost: a skip (CM# already in QB) does not stop the batch", async ()
   assert.equal(r.posted.length, 2);
   assert.equal(r.skippedLater.length, 1);
   assert.equal(r.stoppedAt, null);
+});
+
+test("autoPromptText: 3 CB + 2 LP eligible, 1 QC skipped", () => {
+  const list = [
+    ded({ vim_invoice: "1", reference: "CB01520871", amount: 1072.26 }),
+    ded({ vim_invoice: "2", reference: "CB01520872", amount: 10 }),
+    ded({ vim_invoice: "3", reference: "CB01520873", amount: 20 }),
+    LPD({ vim_invoice: "4", amount: 5 }),
+    LPD({ vim_invoice: "5", reference: "LP156489SKU99999999", amount: 2.5 }),
+    ded({ vim_invoice: "6", type: "qc", reference: "QC156490/1SKU123" }),
+  ];
+  const t = autoPromptText(planAutoPost(list, []));
+  assert.equal(t.title, "Post 5 chargebacks to QuickBooks? ($1,109.76)");
+  assert.equal(t.willPost, "Will post as credit memos: CB01520871, CB01520872, CB01520873, LP156489-1, LP156489-2.");
+  assert.deepEqual(t.review, ["1 for review, not posted: QC chargeback, reviewed by hand (QC156490/1SKU123)"]);
+  assert.equal(t.waiting, "");
+  assert.equal(autoPromptText(planAutoPost([ded()], [])).title, "Post 1 chargeback to QuickBooks? ($100.00)");
+  const big = planAutoPost(Array.from({ length: 7 }, (_, i) => ded({ vim_invoice: String(i), reference: `CB0000000${i}` })), [], { cap: 6 });
+  const bt = autoPromptText(big);
+  assert.match(bt.willPost, /and 1 more\.$/);
+  assert.match(bt.waiting, /1 more are waiting/);
 });

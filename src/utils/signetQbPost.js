@@ -280,3 +280,20 @@ export function groupSkipped(skipped) {
   }
   return [...m.values()].sort((a, b) => b.count - a.count);
 }
+
+/**
+ * The question shown after an upload. Pure so the exact wording is tested.
+ * -> { title, willPost, review: [line], waiting }
+ */
+export function autoPromptText(plan, { examples = 5 } = {}) {
+  const n = plan.toPost.length;
+  const nums = plan.toPost.slice(0, examples).map((x) => x.number).join(", ");
+  const more = n > examples ? `, and ${n - examples} more` : "";
+  const review = groupSkipped(plan.skipped).map((g) => `${g.count} for review, not posted: ${g.reason} (${g.examples.join(", ")}${g.count > g.examples.length ? ", ..." : ""})`);
+  return {
+    title: `Post ${n} chargeback${n === 1 ? "" : "s"} to QuickBooks? (${moneyText(plan.total)})`,
+    willPost: `Will post as credit memos: ${nums}${more}.`,
+    review,
+    waiting: plan.waiting > 0 ? `${plan.waiting} more are waiting (limit ${AUTO_CAP} per run). Use "Post eligible now" afterwards.` : "",
+  };
+}
