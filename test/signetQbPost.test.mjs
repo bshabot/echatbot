@@ -38,11 +38,15 @@ test("credit memo for CB01520871: exact payload", () => {
     ref_number: "CB01520871",
     po_number: "156490",
     memo: "Price variance | Signet ref CB01520871",
-    lines: [{ item: "Chargebacks", amount: "1072.26", description: "Price variance | Signet ref CB01520871" }], // description == memo
+    lines: [
+      { item: "Chargebacks", amount: "1072.26", description: "Price variance | Signet ref CB01520871" }, // line 1: description == memo
+      { item: "Chargebacks", amount: "0.00", description: "Signet ref CB01520871" }, // line 2: reference only
+    ],
   });
   assert.equal(r.payload.dry_run, undefined); // the caller decides dry-run, the builder never sends false
   assert.match(r.preview.text, /Credit memo CB01520871/);
-  assert.match(r.preview.text, /Amount: \$1,072\.26/);
+  assert.match(r.preview.text, /Line 1: Chargebacks, \$1,072\.26, Price variance \| Signet ref CB01520871/);
+  assert.match(r.preview.text, /Line 2: Chargebacks, \$0\.00, Signet ref CB01520871/);
   assert.match(r.preview.text, /PO #: 156490/);
 });
 
@@ -88,7 +92,7 @@ test("no PO: reference left empty and the preview says so", () => {
 test("one credit memo per chargeback: each builds its own payload", () => {
   const a = buildCreditMemoPayload(CB, "m"), b = buildCreditMemoPayload({ ...CB, reference: "CB01520999", amount: 5 }, "m");
   assert.notEqual(a.payload.ref_number, b.payload.ref_number);
-  assert.equal(b.payload.lines.length, 1);
+  assert.equal(b.payload.lines.length, 2);
 });
 
 const RP = { vendor_invoice: "CB01520871RP", amount: 1072.26, status: "PAID", payment_date: "2026-11-10" };
@@ -101,7 +105,10 @@ test("repayment sales order: shape, number rule, memo", () => {
   assert.equal(r.payload.ref_number, "CB01520871");
   assert.equal(r.payload.po_number, "156490");
   assert.equal(r.payload.memo, "Repayment of CB01520871 (CB01520871RP)");
-  assert.deepEqual(r.payload.lines, [{ item: "Chargebacks", amount: "1072.26", description: "Repayment of CB01520871 (CB01520871RP)" }]);
+  assert.deepEqual(r.payload.lines, [
+    { item: "Chargebacks", amount: "1072.26", description: "Repayment of CB01520871 (CB01520871RP)" },
+    { item: "Chargebacks", amount: "0.00", description: "Signet ref CB01520871RP" },
+  ]);
   assert.match(r.preview.text, /Sales order/);
 });
 
@@ -369,4 +376,27 @@ test("create then save: the page memo equals the memo that went to QuickBooks", 
   }
   assert.ok(!("note" in savedFieldsAfterCreate("so", { number: "S1", txnId: "T", memo: "Repayment of X (Y)" }))); // repayment memo does not overwrite the page memo
   assert.ok(!("note" in savedFieldsAfterCreate("cm", { number: "N", txnId: "T" })));
+});
+
+test("two lines: line 2 is the same item at 0.00 with the Signet ref, per type", () => {
+  const cm = buildCreditMemoPayload(CB, "Price variance").payload;
+  assert.equal(cm.lines.length, 2);
+  assert.equal(cm.lines[1].item, cm.lines[0].item);
+  assert.equal(cm.lines[1].amount, "0.00");
+  assert.deepEqual(Object.keys(cm.lines[1]).sort(), ["amount", "description", "item"]); // no quantity / rate
+  assert.equal(cm.lines[0].description, cm.memo); // memo == line-1 description
+  // long LP reference: the FULL reference on line 2 (the CM# is a typed short number)
+  const lp = buildCreditMemoPayload({ ...LP, reference: "LP156489SKU20610440260817" }, "Late", { number: "LP156489-1" }).payload;
+  assert.equal(lp.ref_number, "LP156489-1");
+  assert.equal(lp.lines[1].description, "Signet ref LP156489SKU20610440260817");
+  assert.equal(lp.lines[0].description, "Late | Signet ref LP156489SKU20610440260817");
+  // repayment: the repayment reference on line 2, memo + line 1 keep "Repayment of ..."
+  const so = buildRepaymentSoPayload(CB, RP, { number: "CB01520871" });
+  assert.equal(so.payload.lines[1].description, "Signet ref CB01520871RP");
+  assert.equal(so.payload.lines[1].amount, "0.00");
+  assert.equal(so.payload.memo, "Repayment of CB01520871 (CB01520871RP)");
+  assert.equal(so.payload.lines[0].description, so.payload.memo);
+  assert.match(so.preview.text, /Line 2: Chargebacks, \$0\.00, Signet ref CB01520871RP/);
+  // the total is still just line 1
+  assert.equal(so.preview.amount, 1072.26);
 });

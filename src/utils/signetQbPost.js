@@ -75,11 +75,11 @@ export function buildCreditMemoPayload(deduction, memo, overrides = {}) {
     ...(po.po ? { po_number: po.po } : {}),
     memo: memoText,
     ...(overrides.txnDate ? { txn_date: overrides.txnDate } : {}),
-    lines: [{ item: QB_CHARGEBACK_ITEM, amount: qbAmount(amount), description: memoText }], // memo and description are the same text
+    lines: twoLines(amount, memoText, reference), // line 1: amount, description == memo. line 2: $0.00, "Signet ref <ref>"
   };
   return {
     ok: errors.length === 0, errors, number: n.number, suggestion: n.suggestion, tooLong: n.tooLong, payload,
-    preview: previewOf("Credit memo", { number: n.number, customer, po: po.po, noPo: po.note, item: QB_CHARGEBACK_ITEM, amount, memo: memoText }),
+    preview: previewOf("Credit memo", { number: n.number, customer, po: po.po, noPo: po.note, item: QB_CHARGEBACK_ITEM, amount, memo: memoText, ref: reference }),
   };
 }
 
@@ -107,22 +107,35 @@ export function buildRepaymentSoPayload(deduction, rpLine, overrides = {}) {
     ...(po.po ? { po_number: po.po } : {}),
     memo: memoText,
     ...(overrides.txnDate ? { txn_date: overrides.txnDate } : {}),
-    lines: [{ item: QB_CHARGEBACK_ITEM, amount: qbAmount(amount), description: memoText }],
+    lines: twoLines(amount, memoText, rpRef), // line 2 carries the repayment reference
   };
   return {
     ok: errors.length === 0, errors, number: n.number, suggestion: n.suggestion, tooLong: n.tooLong, payload,
-    preview: previewOf("Sales order", { number: n.number, customer, po: po.po, noPo: po.note, item: QB_CHARGEBACK_ITEM, amount, memo: memoText }),
+    preview: previewOf("Sales order", { number: n.number, customer, po: po.po, noPo: po.note, item: QB_CHARGEBACK_ITEM, amount, memo: memoText, ref: rpRef }),
   };
 }
 
+/**
+ * The two lines on every new credit memo / repayment sales order:
+ *   1: Chargebacks, the amount, description = the memo text.
+ *   2: Chargebacks, 0.00, description = "Signet ref <ref>" (amount only, no quantity/rate), so the reference is always a line.
+ */
+export function twoLines(amount, memoText, ref) {
+  return [
+    { item: QB_CHARGEBACK_ITEM, amount: qbAmount(amount), description: memoText },
+    { item: QB_CHARGEBACK_ITEM, amount: "0.00", description: signetRefTag(ref) },
+  ];
+}
+
 function previewOf(kind, f) {
+  const l2 = signetRefTag(f.ref);
   const lines = [
     `${kind} ${f.number || "(number needed)"}`,
     `Customer: ${f.customer}`,
     `PO #: ${f.po || "(empty)"}`,
-    `Item: ${f.item}`,
-    `Amount: ${moneyText(f.amount)}`,
     `Memo: ${f.memo}`,
+    `Line 1: ${f.item}, ${moneyText(f.amount)}, ${f.memo}`,
+    `Line 2: ${f.item}, ${moneyText(0)}, ${l2}`,
   ];
   if (f.noPo) lines.push(f.noPo);
   return { kind, number: f.number, customer: f.customer, po: f.po, item: f.item, amount: f.amount, memo: f.memo, text: lines.join("\n") };
