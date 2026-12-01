@@ -259,7 +259,14 @@ export default function OrderStream() {
       // QuickBooks posting status (view qb_invoice_status) merged onto each job by invoice number.
       const { data: qb } = await supabase.from("qb_invoice_status").select("invoice_number, status, last_error, attempts").limit(2000);
       const m = new Map((qb ?? []).map((q) => [q.invoice_number, q]));
-      setRows((data ?? []).map((r) => (r.invoice_number && m.has(r.invoice_number) ? { ...r, qb_status: m.get(r.invoice_number).status, qb_error: m.get(r.invoice_number).last_error, qb_attempts: m.get(r.invoice_number).attempts } : r)));
+      // What UPS itself says about each label (service + signature), for the Ship method column.
+      const trks = [...new Set((data ?? []).map((r) => r.tracking).filter(Boolean))];
+      const upsMap = new Map();
+      for (let i = 0; i < trks.length; i += 100) {
+        const { data: u } = await supabase.from("ups_tracking_status").select("tracking, raw").in("tracking", trks.slice(i, i + 100));
+        for (const x of u ?? []) upsMap.set(x.tracking, x.raw);
+      }
+      setRows((data ?? []).map((r0) => { const raw = upsMap.get(r0.tracking); const r = raw ? { ...r0, ups_service: raw.service?.description ?? null, ups_sig: (raw.additionalServices || []).some((a) => /SIGNATURE/i.test(a)) } : r0; return r; }).map((r) => (r.invoice_number && m.has(r.invoice_number) ? { ...r, qb_status: m.get(r.invoice_number).status, qb_error: m.get(r.invoice_number).last_error, qb_attempts: m.get(r.invoice_number).attempts } : r)));
     }
     setLoading(false);
   }, [supabase]);
@@ -825,6 +832,12 @@ export default function OrderStream() {
                   {r.detail?.requested_method
                     ? <span className={/^ups ground$/i.test(r.detail.requested_method) ? "text-gray-700" : "rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900"}>{r.detail.requested_method}</span>
                     : <span className="text-gray-400">not loaded</span>}
+                  {r.tracking && (() => {
+                    const need = /signature required/i.test(r.detail?.requested_method || "");
+                    if (r.ups_service == null) return <div className="text-[11px] text-gray-400">label: UPS not reported yet</div>;
+                    const bad = need && !r.ups_sig;
+                    return <div className={`text-[11px] ${bad ? "font-semibold text-red-700" : "text-green-700"}`}>label: {r.ups_service}{r.ups_sig ? ", signature" : ""}{bad ? " - MISSING SIGNATURE" : ""}</div>;
+                  })()}
                 </td>
                 <td className="p-2">
                   <span className={`rounded border px-2 py-0.5 text-xs ${CHIP[r.status] ?? CHIP.new}`}>{r.status.replace("_", " ")}</span>
