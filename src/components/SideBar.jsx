@@ -34,9 +34,11 @@ export default function Sidebar() {
         collapsed && hovered ? 'shadow-xl' : ''
       } bg-white h-screen border-r border-gray-200 fixed left-0 top-0 z-30 justify-between flex flex-col transition-[width] duration-200 ease-out max-md:w-14 max-md:h-dvh max-md:pl-[env(safe-area-inset-left)]`}
     >
-      {/* Nav column scrolls on short screens (12 items > landscape phone height);
-          ProfileButton stays pinned at the bottom */}
-      <div className="max-md:flex-1 max-md:min-h-0 max-md:overflow-y-auto">
+      {/* Nav column scrolls whenever the items are taller than the screen (a
+          laptop window as much as a landscape phone); ProfileButton stays
+          pinned at the bottom. Without this on desktop, the last items
+          (Shipments, Settings) were cut off. */}
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         <div className={`${expanded ? 'p-6' : 'p-3'} max-md:p-2 relative`}>
           <div className="flex flex-col items-center">
             <div
