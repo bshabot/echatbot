@@ -316,8 +316,7 @@ export default function OrderStream() {
         const res = await packingSlipPdf(supabase, po);
         if (res.missing) { missing.push(po); continue; }
         const src = await PDFDocument.load(res.bytes);
-        const [pg] = await out.copyPages(src, [0]);
-        out.addPage(pg);
+        for (const pg of await out.copyPages(src, src.getPageIndices())) out.addPage(pg);
       }
       logPrint("sync_slips_download", { pos, pages: out.getPageCount(), note: `sync ${key}` });
       if (!out.getPageCount()) { setNote({ kind: "err", text: `No stored packing slip found for PO ${missing.join(", ")}.` }); return; }
@@ -334,7 +333,7 @@ export default function OrderStream() {
     setNote(null);
     try {
       const res = await packingSlipPdf(supabase, r.po_number);
-      logPrint("slip_print", { pos: [r.po_number], pages: res.missing ? 0 : 1, note: res.missing ? "slip not stored" : null });
+      logPrint("slip_print", { pos: [r.po_number], pages: res.missing ? 0 : res.pages, note: res.missing ? "slip not stored" : null });
       if (res.missing) {
         setNote({ kind: "err", text: `Packing slip for PO ${r.po_number} is not stored yet. Orders and their slips come in with the 9 AM sync; use Check OrderStream now if this one is newer.` });
         return;
