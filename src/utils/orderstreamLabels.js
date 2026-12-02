@@ -313,19 +313,6 @@ async function buildPackSheet(boxes) {
       doc.setDrawColor(204).line(M, Y(y), PW - M, Y(y));
       doc.setDrawColor(0);
     }
-    y = 140;
-    doc.setFont("helvetica", "bold").setFontSize(9).setTextColor(0, 0, 0).text("BEFORE IT GOES OUT", M, Y(y));
-    doc.setFont("helvetica", "normal").setFontSize(9);
-    [
-      "[  ] Piece in Signet-branded box, then courier box with Zales packing slip and butcher paper or bubble wrap",
-      "[  ] No poly bags. No Zales, Signet or jewelry text on the outside",
-      "[  ] Label on box at 4x6, reads BILLING: 3RD PARTY, PO on the reference line",
-      "[  ] UPS pickup (Mon to Fri), then Confirm Shipment in OrderStream for each PO",
-    ].forEach((line) => {
-      y -= 14;
-      doc.text(line, M, Y(y));
-    });
-
     // FOOTER: customer, tracking, PO(s), signature note
     doc.setDrawColor(153).line(M, Y(70), PW - M, Y(70));
     doc.setTextColor(0, 0, 0).setFont("helvetica", "bold").setFontSize(12).text(String(r.shipTo.name || ""), M, Y(54));
