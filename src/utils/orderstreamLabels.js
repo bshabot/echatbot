@@ -331,7 +331,7 @@ async function buildPackSheet(boxes) {
     doc.setFont("courier", "bold").setFontSize(10).text(String(r.tracking || ""), M + 190, Y(54));
     doc.setFont("helvetica", "normal").setFontSize(9);
     gray(0.3);
-    doc.text(`PO ${r.pos.join(", ")}   |   no signature, no declared value`, M, Y(40));
+    doc.text(`PO ${r.pos.join(", ")}   |   ${r.signature ? "SIGNATURE REQUIRED" : "no signature"}, no declared value`, M, Y(40));
   }
   return { doc, boxes: withLabel };
 }
