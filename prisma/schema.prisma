@@ -1,3 +1,7 @@
+// STALE - DO NOT USE. This schema is an old `prisma db pull` snapshot and no longer matches the database.
+// The source of truth for the schema is supabase/migrations/. Nothing in this repo uses Prisma
+// (the prisma packages and prisma.config.js were removed); this file and prisma/migrations are kept only as history.
+
 generator client {
   provider        = "prisma-client-js"
   previewFeatures = ["partialIndexes", "postgresqlExtensions", "views"]

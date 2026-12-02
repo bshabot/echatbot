@@ -25,16 +25,55 @@ import { buildSspPayloadsForSample, fetchMetalPrices } from "../../src/utils/ssp
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
 const SUPABASE_ANON = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
 
-const CORS = {
-  "access-control-allow-origin": "*",
-  "access-control-allow-headers": "authorization, content-type",
-  "access-control-allow-methods": "POST, OPTIONS",
-};
-const json = (body, status = 200) =>
+// Allowed browser origins: SSP_FILL_ALLOWED_ORIGINS (comma separated, e.g.
+// "chrome-extension://<extension-id>") plus this site's own URL (Netlify's
+// URL / DEPLOY_PRIME_URL). Anything else gets no CORS headers, so a browser
+// page on another site can't read responses. Requests with no Origin header
+// (curl, server-side) are not a browser cross-origin case and are still served,
+// but login/refresh are rate limited either way.
+const ALLOWED_ORIGINS = new Set(
+  [process.env.URL, process.env.DEPLOY_PRIME_URL, ...String(process.env.SSP_FILL_ALLOWED_ORIGINS || "").split(",")]
+    .map((o) => String(o || "").trim().replace(/\/+$/, "").toLowerCase())
+    .filter(Boolean)
+);
+function corsFor(req) {
+  const origin = (req.headers.get("origin") || "").trim();
+  if (!origin || !ALLOWED_ORIGINS.has(origin.toLowerCase())) return {};
+  return {
+    "access-control-allow-origin": origin,
+    vary: "Origin",
+    "access-control-allow-headers": "authorization, content-type",
+    "access-control-allow-methods": "POST, OPTIONS",
+  };
+}
+const mkJson = (cors) => (body, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json", "cache-control": "no-store", ...CORS },
+    headers: { "content-type": "application/json", "cache-control": "no-store", ...cors },
   });
+
+// Best-effort per-IP throttle for the unauthenticated login/refresh actions.
+// In-memory, so it is per warm function instance: concurrent/cold instances each
+// keep their own counters and it resets on cold start. It slows casual
+// credential stuffing but is not a hard guarantee (use Supabase auth rate
+// limits / CAPTCHA for that).
+const AUTH_WINDOW_MS = 10 * 60 * 1000;
+const AUTH_MAX_ATTEMPTS = 10;
+const authHits = new Map(); // ip -> number[] (timestamps)
+function authRateLimited(req) {
+  const ip =
+    req.headers.get("x-nf-client-connection-ip") ||
+    (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
+    "unknown";
+  const now = Date.now();
+  const recent = (authHits.get(ip) || []).filter((t) => now - t < AUTH_WINDOW_MS);
+  recent.push(now);
+  authHits.set(ip, recent);
+  if (authHits.size > 5000) {
+    for (const [k, v] of authHits) if (!v.some((t) => now - t < AUTH_WINDOW_MS)) authHits.delete(k);
+  }
+  return recent.length > AUTH_MAX_ATTEMPTS;
+}
 
 const sessionOut = (s) => ({
   access_token: s.access_token,
@@ -45,6 +84,8 @@ const sessionOut = (s) => ({
 const s = (v) => (v == null ? "" : String(v).trim());
 
 export default async (req) => {
+  const CORS = corsFor(req);
+  const json = mkJson(CORS);
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
   if (!SUPABASE_URL || !SUPABASE_ANON) return json({ ok: false, error: "Server is missing Supabase env vars" }, 500);
@@ -58,6 +99,7 @@ export default async (req) => {
 
   // ---- auth passthrough (the extension holds no Supabase keys) -----------
   if (body.action === "login" || body.action === "refresh") {
+    if (authRateLimited(req)) return json({ ok: false, error: "Too many sign-in attempts — wait a few minutes and try again" }, 429);
     const anon = createClient(SUPABASE_URL, SUPABASE_ANON, { auth: { persistSession: false } });
     const { data, error } =
       body.action === "login"
@@ -114,11 +156,16 @@ async function fetchRowsByStyle(supabase, style) {
 
 async function planFor(supabase, style, settings, metalPrices) {
   // 1. A set card?
-  const { data: setCard } = await supabase
+  // Escape LIKE wildcards so the style is matched literally (case-insensitive).
+  const likeStyle = style.replace(/([\\%_])/g, "\\$1");
+  const { data: setCards, error: setErr } = await supabase
     .from("sample_sets")
     .select("id, style_number, name")
-    .ilike("style_number", style)
-    .maybeSingle();
+    .ilike("style_number", likeStyle)
+    .limit(2);
+  if (setErr) throw new Error(setErr.message);
+  if ((setCards || []).length > 1) throw new Error(`set style number "${style}" matches more than one set`);
+  const setCard = setCards?.[0] || null;
 
   let rows;
   let set = null;

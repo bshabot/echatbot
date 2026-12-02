@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { useAlert } from "../components/Alerts/AlertContext";
 
 // Module-level registry of "something on screen has unsaved edits".
@@ -59,21 +59,25 @@ export function useUnsavedChanges(dirty) {
 export function useDiscardGuard({ isOpen, value, onClose, onDiscard, message }) {
   const { showConfirm } = useAlert();
   const baseline = useRef(null);
+  // State mirror of the baseline so `dirty` updates as soon as it is captured.
+  const [baselineState, setBaselineState] = useState(null);
   const latest = useRef(value);
   latest.current = value;
 
   useEffect(() => {
     if (!isOpen) {
       baseline.current = null;
+      setBaselineState(null);
       return undefined;
     }
     const t = setTimeout(() => {
       baseline.current = JSON.stringify(latest.current);
+      setBaselineState(baseline.current);
     }, 150);
     return () => clearTimeout(t);
   }, [isOpen]);
 
-  const dirty = isOpen && baseline.current !== null && JSON.stringify(value) !== baseline.current;
+  const dirty = isOpen && baselineState !== null && JSON.stringify(value) !== baselineState;
   useUnsavedChanges(dirty);
 
   return useCallback(async () => {

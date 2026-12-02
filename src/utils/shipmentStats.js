@@ -4,6 +4,7 @@ import {
   stripModel,
   vendorLabelFor,
 } from "./labelOrderUtils";
+import { fetchAll } from "./fetchAll";
 
 // Stats for a set of shipment rows (e.g. the POs sitting in Hong Kong):
 // what's in them, grouped by product type, with qty, average unit price and
@@ -57,20 +58,6 @@ export function classifyType(line) {
   if (/[CP]$/.test(base) && /\d/.test(base)) return "Charms";
   if (/E$/.test(base) && /\d/.test(base)) return "Earrings (other)";
   return "Other";
-}
-
-// PostgREST caps a response (default 1000 rows) no matter the .limit(), so
-// page through with .range() instead of trusting one call.
-async function fetchAll(build) {
-  const out = [];
-  const PAGE = 1000;
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await build().range(from, from + PAGE - 1);
-    if (error) throw error;
-    out.push(...(data || []));
-    if (!data || data.length < PAGE) break;
-  }
-  return out;
 }
 
 export async function computeShipmentStats(supabase, rows) {

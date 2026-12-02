@@ -264,17 +264,20 @@ export default function POLinesView({ po, onClose, onUpdate }) {
   }, [po?.id, po?.po_date, po?.lock_date]);
   useEffect(() => {
     if (!supabase || !lockDate) return;
+    let dead = false; // a late response for an old date must not overwrite newSilver/newGold
     (async () => {
       const { data } = await supabase
         .from("metal_lock_history")
         .select("silver_lock, gold_lock")
         .eq("date", lockDate)
         .maybeSingle();
+      if (dead) return;
       if (data) {
         if (data.silver_lock != null) setNewSilver(Number(data.silver_lock));
         if (data.gold_lock != null) setNewGold(Number(data.gold_lock));
       }
     })();
+    return () => { dead = true; };
   }, [supabase, lockDate]);
 
   const [lines, setLines] = useState([]);
@@ -724,12 +727,11 @@ export default function POLinesView({ po, onClose, onUpdate }) {
         .update({ confidence_score: next })
         .eq("id", po.id);
       if (!error) {
-        po.confidence_score = next;
         onUpdate?.({ id: po.id, confidence_score: next });
       }
     }, 800);
     return () => clearTimeout(handle);
-  }, [supabase, po?.id, summary.confidence]);
+  }, [supabase, po?.id, po?.confidence_score, summary.confidence]);
 
   const handleDownloadCSV = async () => {
     // Export date (ET) — stamped into the Memo cell per Brian (not the QB

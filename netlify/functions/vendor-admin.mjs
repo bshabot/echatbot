@@ -3,13 +3,14 @@
 // Staff-only vendor account management. Hashing happens here (argon2id) so a
 // password never reaches the database in plain text, and no role can read one
 // back. The caller must be a logged-in PLM user: their Supabase access token is
-// verified against Supabase Auth on every call.
+// verified against Supabase Auth on every call, and must be on the staff
+// allow-list (STAFF_ALLOWED_EMAILS) or carry app_metadata.role staff/admin.
 //
 // Actions: createAccount, resetPassword, setEnabled, revokeSessions
 // createAccount / resetPassword return a temporary password ONCE; the vendor
 // is forced to choose their own at first login.
 //
-// Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, optional VENDOR_PORTAL_ORIGINS
+// Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, STAFF_ALLOWED_EMAILS, optional VENDOR_PORTAL_ORIGINS
 // Plan: docs/vendor-portal-build-plan.md
 
 import {
@@ -22,25 +23,11 @@ import {
   readJson,
   rpc as realRpc,
   realStorage,
-  supabaseConfig,
 } from "../vendor-lib/shared.mjs";
+import { requireStaff } from "../lib/staffAuth.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
-
-// Every PLM login is staff today (the whole app is staff-only), so a valid
-// Supabase session is the bar. Verified server-side, not trusted from the page.
-async function verifyStaff(req, env, fetchImpl = fetch) {
-  const auth = req.headers.get("authorization") || "";
-  const token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
-  if (!token || token.length > 4000) return null;
-  const { url, key } = supabaseConfig(env);
-  if (!url || !key) return null;
-  const res = await fetchImpl(`${url}/auth/v1/user`, { headers: { apikey: key, authorization: `Bearer ${token}` } });
-  if (!res.ok) return null;
-  const user = await res.json().catch(() => null);
-  return user?.id ? user : null;
-}
 
 export function createHandler({ rpc = realRpc, env = process.env, fetchImpl = fetch, storage = realStorage } = {}) {
   const call = (fn, args) => rpc(fn, args, env);
@@ -50,7 +37,7 @@ export function createHandler({ rpc = realRpc, env = process.env, fetchImpl = fe
     if (bad) return bad;
 
     try {
-      const staff = await verifyStaff(req, env, fetchImpl);
+      const staff = await requireStaff(req, env, fetchImpl);
       if (!staff) return denied();
 
       const parsed = await readJson(req);

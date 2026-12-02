@@ -138,8 +138,9 @@ export default function SampleCard({
             <>
               <img
                 src={`${process.env.VITE_DB_HOST_URL}${images[0]}`}
-                alt={sample.styleNumber || sample.name || 'sample'}
+                alt={`Photo of ${sample.styleNumber || sample.name || 'sample'}`}
                 loading="lazy"
+                decoding="async"
                 className="w-full h-full object-contain p-3"
               />
               {images.length > 1 && (

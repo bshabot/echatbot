@@ -45,6 +45,7 @@ import {
 } from "../utils/upsStatus";
 import { createUpsLabels, fetchStoredLabels, labelsPdf } from "../utils/upsLabels";
 import { computeSoCoverage } from "../utils/soCoverage";
+import { fetchAll } from "../utils/fetchAll";
 
 // ─── Shipments v3.3 (Kevin 7/6) ──────────────────────────────────────────────
 // ORDERED → (quick ship) → HONG KONG (grouped by ship date; forwarder batches)
@@ -354,8 +355,10 @@ export default function Shipments() {
     localStorage.setItem("shipments.showUnlinkedSos", showUnlinkedSos ? "1" : "0");
   }, [showUnlinkedSos]);
 
+  const unlinkedInFlight = useRef(false);
   async function loadUnlinkedSos() {
-    if (!supabase) return;
+    if (!supabase || unlinkedInFlight.current) return;
+    unlinkedInFlight.current = true;
     setUnlinkedSosLoading(true);
     try {
       const { data, error } = await supabase
@@ -371,6 +374,7 @@ export default function Shipments() {
       console.warn("[shipments] unlinked-SO check failed:", e);
       setUnlinkedSosError(e?.message || String(e));
     }
+    unlinkedInFlight.current = false;
     setUnlinkedSosLoading(false);
   }
   useEffect(() => {
@@ -378,17 +382,27 @@ export default function Shipments() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabase]);
 
+  // Latest-wins: a slow earlier load() must not overwrite a newer one.
+  const loadSeq = useRef(0);
   async function load() {
-    const { data, error } = await supabase
-      .from(SHIPMENTS_TABLE)
-      .select("*")
-      .is("deleted_at", null) // tombstoned rows never reach the UI
-      .order("due_date", { ascending: true })
-      .limit(5000);
-    if (error) {
+    const seq = ++loadSeq.current;
+    let data = null;
+    try {
+      // Paged — PostgREST caps one response at 1000 rows regardless of .limit().
+      data = await fetchAll(() =>
+        supabase
+          .from(SHIPMENTS_TABLE)
+          .select("*")
+          .is("deleted_at", null) // tombstoned rows never reach the UI
+          .order("due_date", { ascending: true })
+          .order("id", { ascending: true })
+      );
+    } catch (error) {
       console.error("shipments load:", error.message);
-      showAlert("Couldn't load shipments: " + error.message, { variant: "error" });
+      if (seq === loadSeq.current)
+        showAlert("Couldn't load shipments: " + error.message, { variant: "error" });
     }
+    if (seq !== loadSeq.current) return; // a newer load() superseded this one
     setRows(data ?? []);
     setLoading(false);
     // PO value column = vendor PO items x Signet SO price (Brian 10/30/26).
@@ -397,6 +411,7 @@ export default function Shipments() {
     if (data?.length) {
       fetchVendorPoValues(supabase, data)
         .then((vals) =>
+          seq === loadSeq.current &&
           setRows((prev) =>
             prev.map((r) =>
               vals[r.id]?.value != null ? { ...r, so_value: vals[r.id].value } : r
@@ -407,15 +422,25 @@ export default function Shipments() {
     }
   }
 
+  // Key of the open SOs — coverage only re-runs when this set changes, not on
+  // every `rows` identity change (load() sets rows twice, edits patch rows).
+  const openPosKey = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          rows
+            .filter((r) => r.status === "open" && r.signet_po_number)
+            .map((r) => String(r.signet_po_number).trim())
+        )
+      )
+        .sort()
+        .join("|"),
+    [rows]
+  );
+
   useEffect(() => {
     if (!supabase) return;
-    const openPos = Array.from(
-      new Set(
-        rows
-          .filter((r) => r.status === "open" && r.signet_po_number)
-          .map((r) => String(r.signet_po_number).trim())
-      )
-    );
+    const openPos = openPosKey ? openPosKey.split("|") : [];
     if (openPos.length === 0) {
       setSoCoverage(new Map());
       return;
@@ -446,7 +471,7 @@ export default function Shipments() {
       dead = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [supabase, rows]);
+  }, [supabase, openPosKey]);
 
   // Live UPS status (ups_tracking_status, refreshed by cron every 4h).
   const [upsMap, setUpsMap] = useState(() => new Map());
@@ -475,7 +500,17 @@ export default function Shipments() {
 
   // Read-only memo check for IN-TRANSIT SOs: what does Signet's memo say is
   // on the order, and is any of it not shipped / not on our board?
+  const syncInFlight = useRef(false);
   async function runSync(silent) {
+    if (syncInFlight.current) return; // overlapping memo checks just double the Signet reads
+    syncInFlight.current = true;
+    try {
+      await runSyncInner(silent);
+    } finally {
+      syncInFlight.current = false;
+    }
+  }
+  async function runSyncInner(silent) {
     setSyncing(true);
     const res = await syncShipmentsFromPOs(supabase);
     if (res.errors.length) console.error(res.errors);

@@ -100,14 +100,18 @@ function stampUpdatedMemo(currentMemo) {
  * time this runs).
  */
 async function persistLocalMemo(supabase, po, memo) {
-  if (!supabase || !po?.id || memo == null) return;
+  if (!supabase || !po?.id || memo == null) return false;
   try {
-    await supabase
+    // supabase-js reports failures as { error } rather than throwing.
+    const { error } = await supabase
       .from("running_line_purchase_orders")
       .update({ memo, memo_updated_at: todayEasternISO() })
       .eq("id", po.id);
+    if (error) throw error;
+    return true;
   } catch (e) {
     console.warn("[QB] local memo persist failed for PO " + (po.po_number || po.id), e);
+    return false;
   }
 }
 
@@ -148,7 +152,7 @@ export async function reconcileTimedOutWrite(
 
   try {
     const so = await findSalesOrder(refNumber);
-    if (!so) return action === "create" ? "unknown" : "unknown";
+    if (!so) return "unknown";
     if (action === "create") return "created";
     // An update only counts as landed if today's stamp is on the memo —
     // the SO existing proves nothing, it existed before we started.
@@ -382,27 +386,16 @@ export async function createSalesOrdersForPos(pos, { supabase, settings, onProgr
       const failed = [];
       const mappingText = getSoCreateMappingText(settings);
 
-      // Existence check, ONCE for the whole batch. A per-PO GET /sales-orders/{ref}
-      // over the Web Connector (qbwc) transport can wait a full poll cycle and time
-      // out — that's the 130s "QB API timed out" failures. Instead, pull every
-      // existing Zales SO number in a single report call (the all-so-zales view)
-      // and check membership locally. If that bulk fetch fails (e.g. QB is hung),
-      // fall back to the slower per-PO check so behavior never regresses.
-      //
-      // Caveat: the view is bounded to its configured date range (report_views.json
-      // all-so-zales), so an SO outside that window won't be "seen" and its PO would
-      // be (re-)created. Current POs fall inside it; widen the view if that changes.
-      let existingRefs = null;
-      try {
-        const { rows } = await fetchMemosReport({ settings });
-        existingRefs = new Set(
-          (rows || [])
-            .map((r) => String(r?.Num ?? r?.num ?? "").trim())
-            .filter(Boolean)
-        );
-      } catch {
-        existingRefs = null;
-      }
+      // The QuickBooks existence pre-check is opt-in (soPrecheckEnabled): the
+      // report took 71s on this company file. Off by default, creates go
+      // straight out with the connector's so:{ref} idempotency key as the
+      // duplicate guard (ensureSalesOrderCreatedFast). When on, ONE bulk fetch
+      // (fetchExistingSoRefs) answers existence for the whole batch locally;
+      // if that fetch fails it returns null and each PO falls back to a live
+      // per-PO check.
+      const existingRefs = soPrecheckEnabled(settings)
+        ? await fetchExistingSoRefs(settings)
+        : null;
 
       // One Supabase query for every selected PO's lines (and one for the
       // metal locks) instead of two per PO inside the loop below.
@@ -428,22 +421,33 @@ export async function createSalesOrdersForPos(pos, { supabase, settings, onProgr
             );
           }
 
-          if (existingRefs && payload.ref_number != null) {
-            // Fast path: local existence check, then a single POST if missing —
-            // no per-PO existence GET, so no per-PO timeout.
-            if (existingRefs.has(String(payload.ref_number))) {
-              existed.push({ po: label });
-            } else {
-              await createSalesOrder(payload);
-              created.push({ po: label });
-            }
-          } else {
-            // Fallback: bulk fetch failed (or no ref_number to match on) — use the
-            // per-PO check, same as before.
-            const res = await ensureSalesOrderCreated(payload, { settings });
+          try {
+            const res = await ensureSalesOrderCreatedFast(payload, existingRefs, settings);
             if (res.created) created.push({ po: label });
             else if (res.existed) existed.push({ po: label });
             else failed.push({ po: label, error: res.reason || "skipped" });
+          } catch (e) {
+            // A4 — a timed-out create is "unknown", not "failed": QuickBooks
+            // may still commit it, and a retry is how a duplicate gets made.
+            if (!isUnknownOutcome(e)) throw e;
+            store.updateProcess(procId, { phase: `Verifying ${label}` });
+            const verdict = await reconcileTimedOutWrite(payload?.ref_number, {
+              action: "create",
+              writeKey: payload?.ref_number ? `so:${payload.ref_number}` : undefined,
+            });
+            if (verdict === "created") {
+              created.push({ po: label, lateConfirmed: true });
+            } else if (verdict === "unknown") {
+              failed.push({
+                po: label,
+                error:
+                  "timed out — QuickBooks may or may not have created this SO. " +
+                  "Left as unknown; check QB before resending.",
+                unknown: true,
+              });
+            } else {
+              throw e;
+            }
           }
         } catch (e) {
           failed.push({ po: label, error: e?.message || String(e) });
@@ -752,6 +756,108 @@ export async function prepareSalesOrderUpdatesForPos(
   );
 }
 
+// Sales orders with an update on the wire right now, keyed by SO/PO number.
+// add_lines carry no txn_line_id, so the same PATCH sent twice appends the
+// same lines twice; this stops a double-click / second Send / overlapping
+// Resume from sending one PO concurrently. Module-level on purpose: the batch
+// sender and the single "Update this SO" path must see each other.
+const soSendsInFlight = new Set();
+
+const lineIdSignature = (so) =>
+  (so?.lines || [])
+    .map((l) => String(l?.txn_line_id ?? ""))
+    .filter(Boolean)
+    .sort()
+    .join("|");
+
+/**
+ * ONE guarded PATCH for one sales order, shared by the batch sender and the
+ * single-SO update. Returns { outcome, ... } instead of throwing for the
+ * outcomes it understands:
+ *   outcome "updated"  { res, lateConfirmed? }  (lateConfirmed = timed out, then verified)
+ *   outcome "notFound"
+ *   outcome "unknown"  { error }  timed out and could not be verified (A4)
+ *   outcome "failed"   { error, blocked? }  blocked = refused before sending
+ * Other errors are thrown for the caller to record as failures.
+ *
+ * Duplicate guards:
+ *   - in-flight: the same SO is never PATCHed twice concurrently.
+ *   - add_lines: when the payload appends lines, re-read the SO and refuse if
+ *     its line set changed since the snapshot (prepare time). A PATCH that
+ *     applied but whose response was lost, or a second Send on the same
+ *     preview, shows up as new txn_line_ids, so the lines are never re-added.
+ *     `recheckAddLines: false` skips this for callers whose snapshot was read
+ *     moments ago (the single-SO path).
+ */
+async function sendSoUpdateGuarded(
+  po,
+  payload,
+  { settings, existingSo, onVerifying, recheckAddLines = true } = {}
+) {
+  const key = String(po.po_number);
+  if (soSendsInFlight.has(key)) {
+    return {
+      outcome: "failed",
+      blocked: true,
+      error: "an update for this sales order is already being sent — not sent twice",
+    };
+  }
+  soSendsInFlight.add(key);
+  try {
+    let snapshot = existingSo;
+    if (recheckAddLines && payload?.add_lines?.length) {
+      let live;
+      try {
+        live = await findSalesOrder(po.po_number);
+      } catch (e) {
+        return {
+          outcome: "failed",
+          blocked: true,
+          error:
+            `couldn't re-read the sales order before adding lines (${e?.message || e}) — ` +
+            "nothing was sent. Run the update check again.",
+        };
+      }
+      if (!live) return { outcome: "notFound" };
+      if (existingSo && lineIdSignature(live) !== lineIdSignature(existingSo)) {
+        return {
+          outcome: "failed",
+          blocked: true,
+          error:
+            "the sales order's lines changed in QuickBooks since the preview (possibly an " +
+            "earlier send that already applied) — nothing was sent so lines aren't added " +
+            "twice. Run the update check again.",
+        };
+      }
+      snapshot = live;
+    }
+    try {
+      const res = await ensureSalesOrderUpdated(po.po_number, payload, {
+        settings,
+        existingSo: snapshot ?? undefined,
+      });
+      if (res.updated) return { outcome: "updated", res };
+      if (res.notFound) return { outcome: "notFound", res };
+      return { outcome: "failed", error: res.reason || "skipped", res };
+    } catch (e) {
+      // A4 — a timeout is "we don't know", not "it failed".
+      if (!isUnknownOutcome(e)) throw e;
+      if (typeof onVerifying === "function") onVerifying();
+      const verdict = await reconcileTimedOutWrite(po.po_number, {
+        action: "update",
+        expectMemo: payload?.memo,
+      });
+      if (verdict === "synced") return { outcome: "updated", lateConfirmed: true };
+      if (verdict === "unknown") {
+        return { outcome: "unknown", error: e?.message || String(e) };
+      }
+      return { outcome: "failed", error: e?.message || String(e) };
+    }
+  } finally {
+    soSendsInFlight.delete(key);
+  }
+}
+
 /**
  * Second half of the batch flow: send payloads that were already built and
  * reviewed by prepareSalesOrderUpdatesForPos. Sends them verbatim, so what
@@ -795,25 +901,29 @@ export async function sendPreparedSalesOrderUpdates(
         list,
         async ({ po, label, payload, diff, matchReport, orphans, existingSo }) => {
           const poLabel = label || po?.po_number || "?";
+          const entry = () => ({
+            po: poLabel,
+            matched: matchReport?.length || 0,
+            repriced: (diff?.lines || []).filter((l) =>
+              l.fields.some((f) => f.field === "rate")
+            ).length,
+            added: (diff?.addLines || []).length,
+            headerChanges: diff?.header || [],
+            orphans: orphans || [],
+          });
           try {
             console.info("[QB] PATCH /sales-orders/" + po.po_number, payload);
             // A2 — prepare already fetched this SO; passing it through skips a
-            // redundant per-PO GET and halves every update batch.
-            const res = await ensureSalesOrderUpdated(po.po_number, payload, {
+            // redundant per-PO GET and halves every update batch. Payloads
+            // carrying add_lines are re-checked against live QB first (see
+            // sendSoUpdateGuarded) so a replay can't append them twice.
+            const r = await sendSoUpdateGuarded(po, payload, {
               settings,
-              existingSo: existingSo ?? undefined,
+              existingSo,
+              onVerifying: () => store.updateProcess(procId, { phase: `Verifying ${poLabel}` }),
             });
-            if (res.updated) {
-              updated.push({
-                po: poLabel,
-                matched: matchReport?.length || 0,
-                repriced: (diff?.lines || []).filter((l) =>
-                  l.fields.some((f) => f.field === "rate")
-                ).length,
-                added: (diff?.addLines || []).length,
-                headerChanges: diff?.header || [],
-                orphans: orphans || [],
-              });
+            if (r.outcome === "updated") {
+              updated.push(r.lateConfirmed ? { ...entry(), lateConfirmed: true } : entry());
               await persistSyncResult(supabase, po, {
                 action: "update",
                 result: "synced",
@@ -823,63 +933,36 @@ export async function sendPreparedSalesOrderUpdates(
               // (payload.memo was stamped in prepareSalesOrderUpdatesForPos)
               // instead of waiting on the next scheduled memo pull.
               await persistLocalMemo(supabase, po, payload.memo);
-            } else if (res.notFound) {
+            } else if (r.outcome === "notFound") {
               failed.push({ po: poLabel, error: "sales order no longer in QuickBooks" });
               await persistSyncResult(supabase, po, { action: "update", result: "not_found" });
+            } else if (r.outcome === "unknown") {
+              failed.push({
+                po: poLabel,
+                error:
+                  "timed out — QuickBooks may or may not have applied this. " +
+                  "Left as unknown; re-check before resending.",
+                unknown: true,
+              });
+              await persistSyncResult(supabase, po, {
+                action: "update",
+                result: "unknown",
+                soRef: po.po_number,
+                error: r.error,
+              });
+            } else if (r.blocked) {
+              // Refused before anything was sent: it did not fail, it was held
+              // back, so the PO's stored QB status is left alone.
+              failed.push({ po: poLabel, error: r.error });
             } else {
-              failed.push({ po: poLabel, error: res.reason || "skipped" });
+              failed.push({ po: poLabel, error: r.error || "skipped" });
               await persistSyncResult(supabase, po, {
                 action: "update",
                 result: "failed",
-                error: res.reason || "skipped",
+                error: r.error || "skipped",
               });
             }
           } catch (e) {
-            // A4 — a timeout is "we don't know", not "it failed".
-            if (isUnknownOutcome(e)) {
-              store.updateProcess(procId, { phase: `Verifying ${poLabel}` });
-              const verdict = await reconcileTimedOutWrite(po.po_number, {
-                action: "update",
-                expectMemo: payload?.memo,
-              });
-              if (verdict === "synced") {
-                updated.push({
-                  po: poLabel,
-                  matched: matchReport?.length || 0,
-                  repriced: (diff?.lines || []).filter((l) =>
-                    l.fields.some((f) => f.field === "rate")
-                  ).length,
-                  added: (diff?.addLines || []).length,
-                  headerChanges: diff?.header || [],
-                  orphans: orphans || [],
-                  lateConfirmed: true,
-                });
-                await persistSyncResult(supabase, po, {
-                  action: "update",
-                  result: "synced",
-                  soRef: po.po_number,
-                });
-                await persistLocalMemo(supabase, po, payload.memo);
-                return;
-              }
-              if (verdict === "unknown") {
-                failed.push({
-                  po: poLabel,
-                  error:
-                    "timed out — QuickBooks may or may not have applied this. " +
-                    "Left as unknown; re-check before resending.",
-                  unknown: true,
-                });
-                await persistSyncResult(supabase, po, {
-                  action: "update",
-                  result: "unknown",
-                  soRef: po.po_number,
-                  error: e?.message || String(e),
-                });
-                return;
-              }
-              // verdict === "failed" — fall through and record it properly.
-            }
             console.warn("[QB] send failed for PO " + poLabel, e);
             failed.push({ po: poLabel, error: e?.message || String(e) });
             await persistSyncResult(supabase, po, {
@@ -1048,7 +1131,7 @@ export async function prepareSalesOrderCreatesForPos(pos, { supabase, settings, 
         // never landed got stuck. Offer them all for sending instead: the
         // connector's so:{ref} key replays a real earlier success rather than
         // posting twice, and QB itself rejects a duplicate SO number.
-        if (liveRefs != null || skippedLocally.length) {
+        {
           const stillMissing = skippedLocally.filter(
             (e) => liveRefs == null || !liveRefs.has(String(e.payload.ref_number))
           );
@@ -1359,12 +1442,14 @@ export async function syncMemosFromQb({ supabase, settings, poNumbers = [] } = {
     () => syncMemosFromQbInner({ supabase, settings, poNumbers }),
     (result) => ({
       status: "done",
-      message: `Memo sync: ${result.updated} PO memo${result.updated === 1 ? "" : "s"} updated (${result.seen} resolved, ${result.notFound?.length || 0} not in report, ${result.conflicts?.length || 0} conflicts)`,
+      message: `Memo sync: ${result.updated} PO memo${result.updated === 1 ? "" : "s"} updated (${result.seen} resolved, ${result.notFound?.length || 0} not in report, ${result.conflicts?.length || 0} conflicts)` +
+        (result.writeErrors ? `, ${result.writeErrors} save error${result.writeErrors === 1 ? "" : "s"}` : ""),
       summary: {
         updated: result.updated,
         resolved: result.seen,
         notFound: result.notFound?.length || 0,
         conflicts: result.conflicts?.length || 0,
+        ...(result.writeErrors ? { writeErrors: result.writeErrors } : {}),
         // plain PO-number strings — checked for but not in the report at all.
         notFoundDetail: capDetail(result.notFound),
         // [{ po, chosen, options, resolved }] — which POs had more than one
@@ -1436,14 +1521,44 @@ async function syncMemosFromQbInner({ supabase, settings, poNumbers = [] }) {
   // This loop + `updated` were dropped in a refactor, leaving `updated`
   // undefined at the return below (a ReferenceError every call) — restored here.
   let updated = 0;
-  if (supabase) {
+  let writeErrors = 0;
+  if (supabase && pairs.length) {
+    // Read what's stored first so unchanged memos aren't rewritten (a memo
+    // pull used to issue one UPDATE per PO every time, changed or not).
+    // Chunked: the .in() list rides in the URL.
+    const stored = new Map(); // po_number -> [memo, ...]
+    const poList = pairs.map((p) => p.po);
+    for (let i = 0; i < poList.length; i += PO_ID_CHUNK) {
+      const { data, error } = await supabase
+        .from("running_line_purchase_orders")
+        .select("po_number,memo")
+        .in("po_number", poList.slice(i, i + PO_ID_CHUNK));
+      if (error) {
+        // Can't compare this chunk — its POs have no stored entry, so they
+        // are written as before.
+        console.warn("[QB] memo sync: couldn't read stored memos", error);
+        continue;
+      }
+      for (const row of data || []) {
+        const key = String(row.po_number);
+        if (!stored.has(key)) stored.set(key, []);
+        stored.get(key).push(row.memo);
+      }
+    }
     for (const { po, memo } of pairs) {
+      const have = stored.get(po);
+      if (have && have.every((m) => sameValue(m, memo))) continue; // unchanged
       const { data, error } = await supabase
         .from("running_line_purchase_orders")
         .update({ memo, memo_updated_at: today })
         .eq("po_number", po)
         .select("id");
-      if (!error && data?.length) updated++;
+      if (error) {
+        writeErrors++;
+        console.warn("[QB] memo sync: couldn't save memo for PO " + po, error);
+      } else if (data?.length) {
+        updated++;
+      }
     }
   }
 
@@ -1454,7 +1569,7 @@ async function syncMemosFromQbInner({ supabase, settings, poNumbers = [] }) {
   // Start/finish logging for this whole operation is handled by the
   // trackQbProcess wrapper in syncMemosFromQb above — this inner function
   // just returns the numbers for its summarize() callback to report.
-  return { enabled: true, updated, seen: pairs.length, pairs, today, notFound, conflicts };
+  return { enabled: true, updated, seen: pairs.length, pairs, today, notFound, conflicts, writeErrors };
 }
 
 /**
@@ -1514,6 +1629,14 @@ async function updateSalesOrdersForPosInner(list, { supabase, settings, onProgre
   const failed = [];
   const mappingText = getSoUpdateMappingText(settings);
 
+  // Same bulk reads as the prepare flow: one QuickBooks query for the SOs
+  // (with lines), one Supabase query for every PO's lines, one for the metal
+  // locks — instead of two GETs and two queries PER PO.
+  refreshQbTransportTuning();  // fire-and-forget: never block the click
+  const bulk = await fetchSalesOrderMap(settings, list);
+  const linesByPo = await fetchPoLinesBulk(supabase, list);
+  const locksByDate = await fetchLocksBulk(supabase, list);
+
   let cancelled = false;
   for (let i = 0; i < list.length; i++) {
     if (store.shouldCancel(procId)) {
@@ -1524,35 +1647,31 @@ async function updateSalesOrdersForPosInner(list, { supabase, settings, onProgre
     const label = po.po_number || (po.id ? String(po.id).slice(0, 8) : "?");
     try {
       if (!po.po_number) throw new Error("PO has no PO number");
-      const existingSo = await findSalesOrder(po.po_number);
+      const ref = String(po.po_number);
+      let existingSo = bulk ? bulk.map.get(ref) : undefined;
       if (!existingSo) {
-        notFound.push({ po: label });
-        continue;
+        // Absent from a COMPLETE bulk result really means "not in QB"; absent
+        // from a capped/failed one proves nothing, so check that PO directly.
+        if (bulk && !bulk.truncated) {
+          notFound.push({ po: label });
+          continue;
+        }
+        existingSo = await findSalesOrder(ref);
+        if (!existingSo) {
+          notFound.push({ po: label });
+          continue;
+        }
       }
-      let lines = [];
-      if (supabase && po.id) {
-        const { data, error } = await supabase
-          .from("running_line_po_items")
-          .select("line_number,sku_number,vendor_style_number,description,quantity,unit_price,raw_data")
-          .eq("po_id", po.id);
-        if (error) throw error;
-        lines = data || [];
-      }
+      const lines = linesByPo.get(po.id) || [];
       // The metal lock the price was computed at, so the mapping can stamp it
       // onto the line (default: Other1 = Silver Lock Date). Keyed on the PO's
       // chosen lock_date — POLinesView saves that before pushing, so this
       // reads the lock the new price actually came from. Best-effort: a
       // missing row just leaves the rate sources empty and the date falling
       // back to po.lock_date.
-      let lockInfo = null;
-      if (supabase && po.lock_date) {
-        const { data } = await supabase
-          .from("metal_lock_history")
-          .select("date,silver_lock,gold_lock")
-          .eq("date", po.lock_date)
-          .maybeSingle();
-        lockInfo = data || { date: po.lock_date };
-      }
+      const lockInfo = po.lock_date
+        ? locksByDate.get(String(po.lock_date)) || { date: po.lock_date }
+        : null;
       const priceOverrides = priceOverridesByPoId?.get(po.id);
       const { payload, unrecognizedFields, matchReport, addedCount, orphanQbLines } =
         buildSalesOrderUpdatePayloadFromMapping(
@@ -1579,14 +1698,22 @@ async function updateSalesOrdersForPosInner(list, { supabase, settings, onProgre
       // log directly. If this prints but no PATCH /sales-orders/<n> shows up
       // on the connector, the request never left the browser.
       console.info("[QB] PATCH /sales-orders/" + po.po_number, payload);
-      const res = await ensureSalesOrderUpdated(po.po_number, payload, { settings });
+      // existingSo was read moments ago (no GET inside), and the shared sender
+      // supplies the in-flight guard and the timeout reconcile the batch path
+      // uses — a timed-out PATCH is "unknown", never blindly "failed".
+      const r = await sendSoUpdateGuarded(po, payload, {
+        settings,
+        existingSo,
+        recheckAddLines: false,
+        onVerifying: () => store.updateProcess(procId, { phase: `Verifying ${label}` }),
+      });
       // repriced = lines whose rate actually moved, so the caller can say
       // "2 lines repriced" instead of a bare "updated" (and so a surprise
       // add_lines count is visible rather than silently duplicating the SO).
       const repriced = (matchReport || []).filter(
         (m) => m.newRate != null && String(m.oldRate) !== String(m.newRate)
       ).length;
-      if (res.updated) {
+      if (r.outcome === "updated") {
         updated.push({
           po: label,
           matched: matchReport?.length || 0,
@@ -1600,6 +1727,7 @@ async function updateSalesOrdersForPosInner(list, { supabase, settings, onProgre
           // instead of failing silently.
           customFields: payload.custom_fields || null,
           silverLockDate: payload.silver_lock_date ?? null,
+          ...(r.lateConfirmed ? { lateConfirmed: true } : {}),
         });
         await persistSyncResult(supabase, po, {
           action: "update",
@@ -1609,15 +1737,31 @@ async function updateSalesOrdersForPosInner(list, { supabase, settings, onProgre
         // Keep our own memo column in step with what QuickBooks now has,
         // instead of waiting on the next scheduled memo pull.
         await persistLocalMemo(supabase, po, payload.memo);
-      } else if (res.notFound) {
+      } else if (r.outcome === "notFound") {
         notFound.push({ po: label });
         await persistSyncResult(supabase, po, { action: "update", result: "not_found" });
+      } else if (r.outcome === "unknown") {
+        failed.push({
+          po: label,
+          error:
+            "timed out — QuickBooks may or may not have applied this. " +
+            "Left as unknown; re-check before resending.",
+          unknown: true,
+        });
+        await persistSyncResult(supabase, po, {
+          action: "update",
+          result: "unknown",
+          soRef: po.po_number,
+          error: r.error,
+        });
+      } else if (r.blocked) {
+        failed.push({ po: label, error: r.error });
       } else {
-        failed.push({ po: label, error: res.reason || "skipped" });
+        failed.push({ po: label, error: r.error || "skipped" });
         await persistSyncResult(supabase, po, {
           action: "update",
           result: "failed",
-          error: res.reason || "skipped",
+          error: r.error || "skipped",
         });
       }
     } catch (e) {

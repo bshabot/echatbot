@@ -15,6 +15,20 @@ import * as XLSX from "xlsx";
 import { SHIPMENTS_TABLE } from "./shipmentsSync";
 import { fetchMemosReport, isQbEnabled, QB_OPEN_PO_VIEW } from "./qbClient";
 import { trackQbProcess, capDetail } from "./qbSyncStatus";
+import { fetchAll } from "./fetchAll";
+
+const SHIPMENT_READ_COLS =
+  "id, vendor_po, signet_po_number, vendor, link_source, memo_note, deleted_at, qb_amount, qb_ship_date, qb_due_date";
+
+// Is the row's stored value already what the patch would write? (amount compared
+// numerically, dates by their YYYY-MM-DD part, null/"" equal.)
+function sameQbValue(a, b, kind) {
+  const blank = (v) => v == null || v === "";
+  if (blank(a) || blank(b)) return blank(a) && blank(b);
+  if (kind === "num") return Number(a) === Number(b);
+  if (kind === "date") return String(a).slice(0, 10) === String(b).slice(0, 10);
+  return String(a) === String(b);
+}
 
 // QuickBooks payee -> the short vendor name the board uses. Anything not
 // matched here falls back to the RAW QB payee, which is how a row ended up
@@ -223,11 +237,15 @@ export async function importQbPos(supabase, arrayBuffer) {
 
 /** The shared upsert — one implementation for the file and the API. */
 export async function upsertQbPoRecords(supabase, parsed, summary = { parsed: parsed.length, updated: 0, inserted: 0, conflicts: [], errors: [] }) {
-  const { data: existingRows, error } = await supabase
-    .from(SHIPMENTS_TABLE)
-    .select("id, vendor_po, signet_po_number, vendor, link_source, memo_note, deleted_at");
-  if (error) {
-    summary.errors.push("read shipments: " + error.message);
+  let existingRows;
+  try {
+    // Paged: a plain select stops at PostgREST's 1000-row cap, and a PO past it
+    // would look new and be inserted again.
+    existingRows = await fetchAll(() =>
+      supabase.from(SHIPMENTS_TABLE).select(SHIPMENT_READ_COLS).order("id")
+    );
+  } catch (error) {
+    summary.errors.push("read shipments: " + (error?.message || error));
     return summary;
   }
   const byVendorPo = new Map((existingRows ?? []).map((r) => [String(r.vendor_po), r]));
@@ -261,7 +279,7 @@ export async function upsertQbPoRecords(supabase, parsed, summary = { parsed: pa
         // sync racing us) — re-fetch it and update instead of erroring
         const { data: ref } = await supabase
           .from(SHIPMENTS_TABLE)
-          .select("id, vendor_po, signet_po_number, vendor, link_source, memo_note, deleted_at")
+          .select(SHIPMENT_READ_COLS)
           .eq("vendor_po", rec.vendorPo)
           .maybeSingle();
         if (!ref) {
@@ -313,6 +331,15 @@ export async function upsertQbPoRecords(supabase, parsed, summary = { parsed: pa
           summary.conflicts.push(`${rec.vendorPo}: board ${cur} vs QB ${rec.signetPo}`);
         }
       }
+      // Nothing but the timestamp would change — skip the write.
+      const changed =
+        !sameQbValue(existing.qb_amount, patch.qb_amount, "num") ||
+        !sameQbValue(existing.qb_ship_date, patch.qb_ship_date, "date") ||
+        !sameQbValue(existing.qb_due_date, patch.qb_due_date, "date") ||
+        Object.keys(patch).some(
+          (k) => !["qb_amount", "qb_ship_date", "qb_due_date", "updated_at"].includes(k)
+        );
+      if (!changed) continue;
       const { error: e } = await supabase.from(SHIPMENTS_TABLE).update(patch).eq("id", existing.id);
       if (e) summary.errors.push(`update ${rec.vendorPo}: ` + e.message);
       else summary.updated++;

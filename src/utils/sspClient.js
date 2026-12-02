@@ -177,7 +177,33 @@ export async function sspRefreshToken(settings) {
  * object — callers should use the RETURNED value from here on, since it
  * may be a new object with the refreshed token.
  */
-export async function ensureFreshSspToken(settings, supabase) {
+let refreshInFlight = null;
+// Newest token set we've obtained this page session. A caller holding an older
+// settings object (whose refresh token is already spent) is upgraded to this
+// instead of burning the same single-use refresh token twice.
+let latestSspTokens = null;
+
+export function ensureFreshSspToken(settings, supabase) {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = doEnsureFreshSspToken(settings, supabase).finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+async function doEnsureFreshSspToken(settings, supabase) {
+  if (
+    latestSspTokens &&
+    latestSspTokens.tokenExpiresAt > (Number(settings?.options?.sspIntegration?.tokenExpiresAt) || 0)
+  ) {
+    settings = {
+      ...settings,
+      options: {
+        ...(settings?.options || {}),
+        sspIntegration: { ...(settings?.options?.sspIntegration || {}), ...latestSspTokens },
+      },
+    };
+  }
   const { refreshToken, tokenExpiresAt } = getSspConfig(settings);
   if (!refreshToken) return settings; // nothing to refresh with — use the pasted token as-is
 
@@ -185,30 +211,42 @@ export async function ensureFreshSspToken(settings, supabase) {
   if (stillFresh) return settings;
 
   const refreshed = await sspRefreshToken(settings);
-  const updatedSsp = {
-    ...(settings?.options?.sspIntegration || {}),
+  const tokenFields = {
     token: refreshed.accessToken,
     refreshToken: refreshed.refreshToken,
     tokenExpiresAt: refreshed.expiresAt,
   };
+  latestSspTokens = tokenFields;
+  const updatedSsp = { ...(settings?.options?.sspIntegration || {}), ...tokenFields };
   let updatedOptions = { ...(settings?.options || {}), sspIntegration: updatedSsp };
+  let persistError = null;
 
   if (supabase) {
-    try {
-      // Merge onto the row's current options rather than whatever this
-      // caller happened to load, so an unrelated Settings field someone
-      // else saved in the meantime isn't clobbered.
-      const { data: row } = await supabase
-        .from("settings")
-        .select("options")
-        .eq("id", 1)
-        .single();
-      updatedOptions = { ...(row?.options || settings?.options || {}), sspIntegration: updatedSsp };
-      const { error } = await supabase.from("settings").update({ options: updatedOptions }).eq("id", 1);
-      if (error) throw error;
-    } catch (e) {
-      console.error("Failed to persist refreshed SSP token to Settings:", e);
-      // Still proceed with the in-memory refreshed token for this run.
+    // The old refresh token is single-use and now spent, so losing the new one
+    // locks the integration out. Retry, and re-read the row right before every
+    // write so only options.sspIntegration is changed and concurrent edits to
+    // other settings are kept.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (attempt > 0) await sleep(300 * attempt);
+        const { data: row, error: readErr } = await supabase
+          .from("settings")
+          .select("options")
+          .eq("id", 1)
+          .single();
+        if (readErr) throw readErr;
+        const merged = {
+          ...(row?.options || {}),
+          sspIntegration: { ...(row?.options?.sspIntegration || {}), ...tokenFields },
+        };
+        const { error } = await supabase.from("settings").update({ options: merged }).eq("id", 1);
+        if (error) throw error;
+        updatedOptions = { ...(settings?.options || {}), ...merged };
+        persistError = null;
+        break;
+      } catch (e) {
+        persistError = e;
+      }
     }
   }
 
@@ -217,6 +255,17 @@ export async function ensureFreshSspToken(settings, supabase) {
     useGenericStore.getState().updateEntity("settings", updatedSettings);
   } catch {
     /* store unavailable in this call context — not fatal */
+  }
+  if (persistError) {
+    console.error("Failed to persist refreshed SSP token to Settings:", persistError, tokenFields);
+    const err = new Error(
+      "SSP token was refreshed but could NOT be saved to Settings (" +
+        (persistError?.message || persistError) +
+        "). The old refresh token is now used up. Paste this new refresh token into Settings > SSP before doing anything else: " +
+        tokenFields.refreshToken
+    );
+    err.sspTokenNotSaved = true;
+    throw err;
   }
   return updatedSettings;
 }
@@ -231,6 +280,7 @@ export async function ensureFreshSspToken(settings, supabase) {
 // blindly retrying a write risks the exact phantom-success/duplicate-item
 // problems that pattern exists to avoid.
 const SSP_RETRYABLE_STATUSES = new Set([502, 503, 504]);
+const SSP_REQUEST_TIMEOUT_MS = 45000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function sspRequest(settings, method, path, body) {
@@ -251,9 +301,12 @@ async function sspRequest(settings, method, path, body) {
 
     let res;
     let text;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), SSP_REQUEST_TIMEOUT_MS);
     try {
       res = await fetch(`${PROXY_BASE}${path}`, {
         method,
+        signal: ac.signal,
         headers: {
           "content-type": "application/json",
           // Forwarded by the proxy as the Authorization bearer token.
@@ -264,8 +317,17 @@ async function sspRequest(settings, method, path, body) {
       });
       text = await res.text();
     } catch (networkErr) {
+      const timedOut = networkErr?.name === "AbortError";
       if (retryable && attempt < maxAttempts - 1) continue;
+      if (timedOut) {
+        throw new Error(
+          `SSP ${method} ${path} timed out after ${SSP_REQUEST_TIMEOUT_MS / 1000}s` +
+            (method === "GET" ? "" : " — the change may or may not have been applied; check SKU Manager before retrying")
+        );
+      }
       throw new Error(`SSP ${method} ${path} -> network error: ${networkErr?.message || networkErr}`);
+    } finally {
+      clearTimeout(timer);
     }
 
     let json = null;
@@ -369,6 +431,20 @@ export async function sspCreateItem(settings, sspCode, itemFields) {
   const itemId = json?.data?.itemId;
   if (itemId == null) throw new Error("SSP item create returned no itemId");
   return { itemId, data: json.data };
+}
+
+/**
+ * List the items already on a product (id/type/description). Empty array on
+ * 204. Used before creating an item so a lost create response or a failed
+ * link save doesn't mint a duplicate on the next run.
+ */
+export async function sspGetItems(settings, sspCode) {
+  const { userName } = getSspConfig(settings);
+  const { json } = await sspRequest(settings, "GET", `/v1/ssp/product/${sspCode}/items${q(userName)}`);
+  const data = json?.data ?? json;
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === "object") return [data];
+  return [];
 }
 
 /**
@@ -529,22 +605,26 @@ function extForSourceUrl(url) {
  */
 export async function sspStageImagesForSample(settings, { sspCode, sourceUrls, baseFilename }) {
   // SSP's header wants 2 to 4 photos with exactly one primary.
-  const urls = (sourceUrls || []).filter(Boolean).slice(0, 4);
+  const urls = [...new Set((sourceUrls || []).filter(Boolean))].slice(0, 4);
   if (!urls.length) return [];
   const effective = urls.length >= 2 ? urls : [urls[0], urls[0]];
-  const out = [];
-  for (let i = 0; i < effective.length; i++) {
-    const ext = extForSourceUrl(effective[i]);
-    const filename = i === 0 ? `${baseFilename}.${ext}` : `${baseFilename}-${i + 1}.${ext}`;
-    out.push(
-      await sspStageImage(settings, {
+  const out = new Array(effective.length);
+  let next = 0;
+  // Small pool (2 at a time): faster than one-by-one without hammering SSP/QA.
+  const worker = async () => {
+    while (next < effective.length) {
+      const i = next++;
+      const ext = extForSourceUrl(effective[i]);
+      const filename = i === 0 ? `${baseFilename}.${ext}` : `${baseFilename}-${i + 1}.${ext}`;
+      out[i] = await sspStageImage(settings, {
         sspCode,
         sourceUrl: effective[i],
         filename,
         isPrimary: i === 0,
-      })
-    );
-  }
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(2, effective.length) }, worker));
   return out;
 }
 

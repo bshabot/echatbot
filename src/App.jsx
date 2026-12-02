@@ -1,22 +1,13 @@
-import React, { useEffect } from "react";
+import React, { useEffect, lazy, Suspense } from "react";
 import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
 import Sidebar from "./components/SideBar";
 import { useSidebarStore } from "./store/SidebarStore";
 import Header from "./components/Header";
 import { useMetalPriceStore } from "./store/MetalPrices";
-import Ideas from "./Pages/Ideas";
-import Vendors from "./Pages/Vendor";
-import Products from "./Pages/Products";
-import Designs from "./Pages/Designs";
-import Samples from "./Pages/Samples";
-import Quote from "./Pages/Quote";
-import NewQuote from "./Pages/NewQuote";
 import ViewQuote from "./Pages/ViewQuote";
-import MetalPrices from "./Pages/MetalPrices";
-import DesignQuote from "./Pages/DesignQuotes";
-import Settings from "./Pages/Settings";
 import Login from "./Pages/Login";
 import VendorPreloader from "./components/VendorPreloader";
+import Loading from "./components/Loading";
 import "./App.css";
 import SupaBaseProvider, { useSupabase } from "./components/SupaBaseProvider";
 import { MessageProvider } from "./components/Messages/MessageContext";
@@ -25,20 +16,31 @@ import CommandPalette from "./components/CommandPalette";
 import NavigationGuard from "./components/NavigationGuard";
 import { AlertProvider } from "./components/Alerts/AlertContext";
 import { Navigate } from "react-router-dom";
-import ImageManager from "./components/ImageManager";
-import RunningLines from "./Pages/RunningLines";
-import ImportHistory from "./Pages/ImportHistory";
-import PurchaseOrders from "./Pages/PurchaseOrders";
-import LabelOrders from "./Pages/LabelOrders";
-import ComponentOrders from "./Pages/ComponentOrders";
-import FactoryCosts from "./Pages/FactoryCosts";
-import MetalLocks from "./Pages/MetalLocks";
-import Shipments from "./Pages/Shipments";
-import OrderStream from "./Pages/OrderStream";
-import VendorSubmissions from "./Pages/VendorSubmissions";
 import { useGenericStore } from "./store/VendorStore";
 import { applyQbSettings } from "./utils/qbClient";
 import QbSyncJobWidget from "./components/QbSyncJobWidget";
+const Ideas = lazy(() => import("./Pages/Ideas"));
+const Vendors = lazy(() => import("./Pages/Vendor"));
+const Products = lazy(() => import("./Pages/Products"));
+const Designs = lazy(() => import("./Pages/Designs"));
+const Samples = lazy(() => import("./Pages/Samples"));
+const Quote = lazy(() => import("./Pages/Quote"));
+const NewQuote = lazy(() => import("./Pages/NewQuote"));
+const MetalPrices = lazy(() => import("./Pages/MetalPrices"));
+const DesignQuote = lazy(() => import("./Pages/DesignQuotes"));
+const Settings = lazy(() => import("./Pages/Settings"));
+const ImageManager = lazy(() => import("./components/ImageManager"));
+const RunningLines = lazy(() => import("./Pages/RunningLines"));
+const ImportHistory = lazy(() => import("./Pages/ImportHistory"));
+const PurchaseOrders = lazy(() => import("./Pages/PurchaseOrders"));
+const LabelOrders = lazy(() => import("./Pages/LabelOrders"));
+const ComponentOrders = lazy(() => import("./Pages/ComponentOrders"));
+const FactoryCosts = lazy(() => import("./Pages/FactoryCosts"));
+const MetalLocks = lazy(() => import("./Pages/MetalLocks"));
+const Shipments = lazy(() => import("./Pages/Shipments"));
+const OrderStream = lazy(() => import("./Pages/OrderStream"));
+const VendorSubmissions = lazy(() => import("./Pages/VendorSubmissions"));
+
 function AppContent() {
   // Pinned collapse state (see SidebarStore) — drives this page's left margin.
   const sidebarCollapsed = useSidebarStore((st) => st.collapsed);
@@ -77,9 +79,17 @@ function AppContent() {
   // local store from metal_prices in case other clients have changed it manually.
   useEffect(() => {
     if (!supabase) return;
+    let inFlight = false;
     const sync = async () => {
-      await useMetalPriceStore.getState().syncFromLatestLock(supabase);
-      await useMetalPriceStore.getState().syncFromDb(supabase);
+      // visibilitychange + focus both fire on tab return — run once.
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        await useMetalPriceStore.getState().syncFromLatestLock(supabase);
+        await useMetalPriceStore.getState().syncFromDb(supabase);
+      } finally {
+        inFlight = false;
+      }
     };
     sync();
     const onVis = () => { if (document.visibilityState === "visible") sync(); };
@@ -131,6 +141,7 @@ function AppContent() {
         <div className="flex flex-col min-h-screen">
           {/* {session && <Header />} */}
           <main className={session ? "flex-1 p-6 pt-2 max-md:p-3 max-md:pt-2" : "flex-1 p-6 max-md:p-3"}>
+            <Suspense fallback={<Loading fill />}>
             <Routes>
               {/* Route accessible to both buyers and agents */}
               <Route path="/viewQuote" element={<ViewQuote />} />
@@ -163,6 +174,7 @@ function AppContent() {
               )}
               {/* <Route path="/" element={<Navigate to="/login" />} /> */}
             </Routes>
+            </Suspense>
           </main>
         </div>
       </div>

@@ -17,6 +17,7 @@ import * as XLSX from "xlsx";
 import { useAlert } from "../components/Alerts/AlertContext";
 import { SHIPMENTS_TABLE, stageOf } from "../utils/shipmentsSync";
 import { useGenericStore } from "../store/VendorStore";
+import { fetchAll } from "../utils/fetchAll";
 import { isQbEnabled, refreshQbTransportTuning } from "../utils/qbClient";
 import { importQbPosFromQb } from "../utils/qbPoImport";
 import {
@@ -795,43 +796,38 @@ export default function PurchaseOrders() {
   // SSP rows, components and the published lock history. Shared by the CSV
   // export and "Rescore confidence".
   async function loadReconcileData() {
-      const fetchAll = async (table, cols) => {
-        let out = [];
-        let from = 0;
-        const step = 1000;
-        for (;;) {
-          const { data, error } = await supabase
-            .from(table)
-            .select(cols)
-            .range(from, from + step - 1);
-          if (error) throw error;
-          out = out.concat(data || []);
-          if (!data || data.length < step) break;
-          from += step;
-        }
-        return out;
-      };
+      // Shared paged reader with a stable order so pages never overlap or skip.
+      const readAll = (table, cols, ...orderBy) =>
+        fetchAll(() => {
+          let q = supabase.from(table).select(cols);
+          for (const c of orderBy) q = q.order(c);
+          return q;
+        });
 
       const [allPos, items, skus, mats, finds, chains, locks] = await Promise.all([
-        fetchAll("running_line_purchase_orders", "*"),
-        fetchAll("running_line_po_items", "*"),
-        fetchAll(
+        readAll("running_line_purchase_orders", "*", "id"),
+        readAll("running_line_po_items", "*", "id"),
+        readAll(
           "running_line_skus",
-          "sku_number,vendor_style_number,ssp_number,piece_cost_subtotal,discount_piece_cost_subtotal,vendor_discount_perc,total_net_weight,duty_rate,labor_delta,weight_delta,item_count,known_issue,known_issue_exact,costing_method,landed_cost,merchant_unit_cost,tax_percent,last_scraped_at,updated_at"
+          "sku_number,vendor_style_number,ssp_number,piece_cost_subtotal,discount_piece_cost_subtotal,vendor_discount_perc,total_net_weight,duty_rate,labor_delta,weight_delta,item_count,known_issue,known_issue_exact,costing_method,landed_cost,merchant_unit_cost,tax_percent,last_scraped_at,updated_at",
+          "sku_number"
         ),
-        fetchAll(
+        readAll(
           "running_line_materials",
-          "ssp_number,material_type,metal_purity,metal_karat,metal_color,material_net_weight,metal_base_price,metal_loss_percent,material_cost"
+          "ssp_number,material_type,metal_purity,metal_karat,metal_color,material_net_weight,metal_base_price,metal_loss_percent,material_cost",
+          "ssp_number", "item_number", "material_type"
         ),
-        fetchAll(
+        readAll(
           "running_line_findings",
-          "ssp_number,finding_type,finding_net_weight,metal_purity,metal_base_price,metal_loss_percent,finding_material_cost"
+          "ssp_number,finding_type,finding_net_weight,metal_purity,metal_base_price,metal_loss_percent,finding_material_cost",
+          "ssp_number", "item_number", "finding_type"
         ),
-        fetchAll(
+        readAll(
           "running_line_chains",
-          "ssp_number,chain_type,chain_net_weight,metal_purity,metal_karat,metal_base_price,metal_loss_percent,chain_material_cost"
+          "ssp_number,chain_type,chain_net_weight,metal_purity,metal_karat,metal_base_price,metal_loss_percent,chain_material_cost",
+          "ssp_number", "item_number", "chain_type"
         ),
-        fetchAll("metal_lock_history", "date,silver_lock,gold_lock"),
+        readAll("metal_lock_history", "date,silver_lock,gold_lock", "date"),
       ]);
 
       const skuMap = buildSkuMap(skus);

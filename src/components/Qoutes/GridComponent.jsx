@@ -168,9 +168,10 @@ const GridComponent = ({ quotes, setQuotes, selected,setSelected}) => {
  
   const PAGE_SIZE = layout?.pageSize ?? 10;
 
-  const handleCopyToClipboard = (quoteNumber, rowId) => {
+  const handleCopyToClipboard = (shareToken, rowId) => {
+    if (!shareToken) return;
     navigator.clipboard.writeText(
-      `${window.location.origin}/viewQuote?quote=${quoteNumber}`
+      `${window.location.origin}/viewQuote?share=${shareToken}`
     );
     setRowType("link");
     setCopiedRowId(rowId); // Set the copied row ID
@@ -383,7 +384,7 @@ const GridComponent = ({ quotes, setQuotes, selected,setSelected}) => {
                       {/* Clickable Icon */}
                       <div
                         onClick={() =>
-                          handleCopyToClipboard(row.quoteNumber, row.id)
+                          handleCopyToClipboard(row.share_token, row.id)
                         }
                         className="cursor-pointer z-0 max-md:p-2"
                         aria-label="Copy link to clipboard"

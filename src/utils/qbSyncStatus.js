@@ -148,11 +148,19 @@ export async function persistSyncResult(supabase, po, { action, result, error = 
     patch.qb_last_attempt_at = nowIso;
   }
 
+  let persisted = true;
   try {
     if (po.id && Object.keys(patch).length) {
-      await supabase.from("running_line_purchase_orders").update(patch).eq("id", po.id);
+      // supabase-js returns { error } instead of throwing — without checking
+      // it a failed write silently drops the qb_* resume state.
+      const { error: writeError } = await supabase
+        .from("running_line_purchase_orders")
+        .update(patch)
+        .eq("id", po.id);
+      if (writeError) throw writeError;
     }
   } catch (e) {
+    persisted = false;
     console.warn("[QB] status persist failed for PO " + (po.po_number || po.id), e);
   }
   const { userId, userEmail } = await currentUserInfo(supabase);
@@ -166,11 +174,20 @@ export async function persistSyncResult(supabase, po, { action, result, error = 
     message:
       `PO ${po.po_number || po.id}: ${action || "sync"} → ${result}` +
       (error ? ` — ${error}` : ""),
-    details: { po_id: po.id || null, so_ref: soRef || null, result, error: error || null },
+    details: {
+      po_id: po.id || null,
+      so_ref: soRef || null,
+      result,
+      error: error || null,
+      ...(persisted ? {} : { status_persist_failed: true }),
+    },
     poNumber: po.po_number || null,
     userId,
     userEmail,
   }).catch((e) => console.warn("[QB] sync log failed", e));
+  // false = the qb_* columns were NOT saved (already logged); callers that can
+  // act on it (e.g. to warn the user) may check this.
+  return persisted;
 }
 
 /**
@@ -324,21 +341,9 @@ export async function trackQbProcess(
     });
   }).catch((e) => console.warn("[QB] start log failed", e));
 
+  let result;
   try {
-    const result = await run(procId);
-    const s = (typeof summarize === "function" && summarize(result)) || {};
-    store.finishProcess(procId, { status: s.status || "done", summary: s.summary ?? null });
-    const { userId, userEmail } = await userPromise;
-    await logEvent(supabase, {
-      level: s.status === "error" ? "error" : "success",
-      source,
-      action,
-      message: s.message || `Finished: ${label}`,
-      details: s.summary ?? null,
-      userId,
-      userEmail,
-    });
-    return result;
+    result = await run(procId);
   } catch (e) {
     store.finishProcess(procId, { status: "error" });
     const { userId, userEmail } = await userPromise;
@@ -352,4 +357,34 @@ export async function trackQbProcess(
     });
     throw e;
   }
+
+  // Bookkeeping lives OUTSIDE the try above: run() already succeeded, so a
+  // throw from summarize / the log write must never turn it into an "error"
+  // process or discard its result.
+  let s = {};
+  try {
+    s = (typeof summarize === "function" && summarize(result)) || {};
+  } catch (e) {
+    console.warn("[QB] summarize failed for: " + label, e);
+  }
+  try {
+    store.finishProcess(procId, { status: s.status || "done", summary: s.summary ?? null });
+  } catch (e) {
+    console.warn("[QB] finishProcess failed for: " + label, e);
+  }
+  try {
+    const { userId, userEmail } = await userPromise;
+    await logEvent(supabase, {
+      level: s.status === "error" ? "error" : "success",
+      source,
+      action,
+      message: s.message || `Finished: ${label}`,
+      details: s.summary ?? null,
+      userId,
+      userEmail,
+    });
+  } catch (e) {
+    console.warn("[QB] finish log failed for: " + label, e);
+  }
+  return result;
 }

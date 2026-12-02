@@ -6,6 +6,8 @@
 // POD side effect lives server-side: fill_pod_from_ups() null-fills
 // outbound_batches.pod_at/pod_ref — nothing here writes to any table.
 
+import { fetchAll } from "./fetchAll";
+
 // out_tracking / per_box_tracking / master_tracking may hold several numbers
 // separated by commas or whitespace. Only UPS 1Z numbers get live status.
 export function splitTrackings(value) {
@@ -19,14 +21,19 @@ export function splitTrackings(value) {
 // All rows (the table only ever holds ~120 days of numbers, so grab it whole).
 // Returns Map<TRACKING, row> or null on error (callers just skip chips).
 export async function fetchUpsStatuses(supabase) {
-  const { data, error } = await supabase
-    .from("ups_tracking_status")
-    .select(
-      "tracking,status,description,delivered_at,signed_by,delivery_location,last_event,last_location,last_event_at,scheduled_delivery"
-    )
-    .limit(2000);
-  if (error) {
-    console.error("ups statuses:", error.message);
+  let data;
+  try {
+    // Paged: a hard .limit(2000) is still cut to 1000 by PostgREST.
+    data = await fetchAll(() =>
+      supabase
+        .from("ups_tracking_status")
+        .select(
+          "tracking,status,description,delivered_at,signed_by,delivery_location,last_event,last_location,last_event_at,scheduled_delivery"
+        )
+        .order("tracking")
+    );
+  } catch (error) {
+    console.error("ups statuses:", error?.message || error);
     return null;
   }
   return new Map((data || []).map((r) => [String(r.tracking).trim().toUpperCase(), r]));

@@ -138,9 +138,6 @@ export default function SampleList({ samples, setSamples, isLoading, setIsLoadin
   const [setInfo, setSetInfo] = useState({ setsById: {}, setIdBySample: {} });
   const [setRows, setSetRows] = useState({});
   const [setsTick, setSetsTick] = useState(0); // bump to reload after link/unlink/swap
-  // const [page, setPage] = useState(0);
-  // const [isloading, setIsLoading] = useState(false);
-  // const [hasMore, setHasMore] = useState(true);
   const { supabase } = useSupabase();
   const [connMap, setConnMap] = useState({});
   useEffect(() => {
@@ -154,6 +151,7 @@ export default function SampleList({ samples, setSamples, isLoading, setIsLoadin
   const PAGE_SIZE = 60;
 
   const [searchParams, setSearchParams] = useSearchParams(); // React Router hook for query params
+  const searchKey = searchParams.toString(); // stable key — the params object changes identity every render
   const page = parseInt(searchParams.get("page") || "0", 10);
   const collection = searchParams.getAll('collection') || "";
   const category = searchParams.getAll('category') || "";
@@ -172,8 +170,49 @@ export default function SampleList({ samples, setSamples, isLoading, setIsLoadin
   const sort = searchParams.get('sort') || "newest";
   const batchId = searchParams.get('batch') || "";
 
+  // Set-SKU search lookups, cached briefly per search text so paging/filtering
+  // within the same `q` doesn't repeat two serial round trips.
+  const setSearchCache = useRef(new Map());
+  const lookupSetMemberIds = async (safe) => {
+    const hit = setSearchCache.current.get(safe);
+    if (hit && Date.now() - hit.at < 30000) return hit.ids;
+    let ids = [];
+    // Sets have their own SKU (sample_sets.style_number), which isn't a
+    // column on any sample, so searching it needs its own lookup: find the
+    // sets whose SKU/name matches, then also match every sample that is a
+    // member of one. The set card then shows up (the page already builds
+    // set cards from whichever member samples are on screen).
+    const { data: matchedSets, error: setSearchError } = await supabase
+      .from("sample_sets")
+      .select("id")
+      .or(`style_number.ilike.%${safe}%,name.ilike.%${safe}%`);
+    if (setSearchError) {
+      console.error("Set search failed (searching samples only):", setSearchError);
+      return ids; // not cached — retry next time
+    }
+    if (matchedSets?.length) {
+      const { data: memberRows, error: memberError } = await supabase
+        .from("sample_set_members")
+        .select("sample_id")
+        .in("set_id", matchedSets.map((s) => s.id));
+      if (memberError) {
+        console.error("Set member lookup failed (searching samples only):", memberError);
+        return ids;
+      }
+      ids = (memberRows || []).map((m) => m.sample_id);
+    }
+    setSearchCache.current.set(safe, { at: Date.now(), ids });
+    return ids;
+  };
+
+  // Latest-wins: a slow earlier response must not overwrite a newer one.
+  const fetchSeq = useRef(0);
+  useEffect(() => () => { fetchSeq.current = Infinity; }, []); // unmount: nothing lands after
+
   // Fetch samples from Supabase — all filters combine server-side
   const fetchSamples = async (pageNumber) => {
+    if (fetchSeq.current === Infinity) fetchSeq.current = 0; // StrictMode re-mount
+    const seq = ++fetchSeq.current;
     setIsLoading(true);
     const from = pageNumber * PAGE_SIZE;
     const to = from + PAGE_SIZE - 1;
@@ -196,28 +235,9 @@ export default function SampleList({ samples, setSamples, isLoading, setIsLoadin
       let clauses =
         `styleNumber.ilike.%${safe}%,name.ilike.%${safe}%,manufacturerCode.ilike.%${safe}%,starting_description.ilike.%${safe}%`;
 
-      // Sets have their own SKU (sample_sets.style_number), which isn't a
-      // column on any sample, so searching it needs its own lookup: find the
-      // sets whose SKU/name matches, then also match every sample that is a
-      // member of one. The set card then shows up (the page already builds
-      // set cards from whichever member samples are on screen).
-      const { data: matchedSets, error: setSearchError } = await supabase
-        .from("sample_sets")
-        .select("id")
-        .or(`style_number.ilike.%${safe}%,name.ilike.%${safe}%`);
-      if (setSearchError) {
-        console.error("Set search failed (searching samples only):", setSearchError);
-      } else if (matchedSets?.length) {
-        const { data: memberRows, error: memberError } = await supabase
-          .from("sample_set_members")
-          .select("sample_id")
-          .in("set_id", matchedSets.map((s) => s.id));
-        if (memberError) {
-          console.error("Set member lookup failed (searching samples only):", memberError);
-        } else if (memberRows?.length) {
-          clauses += `,sample_id.in.(${memberRows.map((m) => m.sample_id).join(",")})`;
-        }
-      }
+      const memberIds = await lookupSetMemberIds(safe);
+      if (seq !== fetchSeq.current) return;
+      if (memberIds.length) clauses += `,sample_id.in.(${memberIds.join(",")})`;
 
       query = query.or(clauses);
     }
@@ -242,9 +262,11 @@ export default function SampleList({ samples, setSamples, isLoading, setIsLoadin
     if (stoneColor) query = query.contains("stones", [{ color: stoneColor }]);
 
     const { data, error, count } = await query;
+    if (seq !== fetchSeq.current) return; // a newer fetch superseded this one
 
     if (error) {
       console.error("Error fetching samples:", error);
+      setSamples([]); // don't leave the previous filter's cards on screen
       setIsLoading(false);
       return;
     }
@@ -255,16 +277,10 @@ export default function SampleList({ samples, setSamples, isLoading, setIsLoadin
     if (setResultCount) setResultCount(count ?? null);
     setIsLoading(false);
   };
-useEffect(()=>{
-  console.log(selectedSamples,selectedSamples.size)
-},[selectedSamples])
-  // Fetch the first page on component mount
-  // useEffect(() => {
-  //   fetchSamples(0);
-  // }, []);
   useEffect(() => {
     fetchSamples(page); // Fetch samples whenever the page or any filter changes
-  }, [page, searchParams]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, searchKey]);
 
   // Load set membership for whatever samples are on screen.
   useEffect(() => {

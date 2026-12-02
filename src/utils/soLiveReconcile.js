@@ -27,6 +27,7 @@
 // RIGHT NOW."
 import { findPurchaseOrder } from "./qbClient";
 import { normalizeModel, stripModel } from "./labelOrderUtils";
+import { fetchAll } from "./fetchAll";
 
 const LIVE_STATUSES = ["ACKNOWLEDGED", "MODIFIED", "NEW"];
 
@@ -47,26 +48,31 @@ const LIVE_STATUSES = ["ACKNOWLEDGED", "MODIFIED", "NEW"];
 export async function checkSoAgainstLivePos(supabase, soNumber) {
   const so = String(soNumber).trim();
 
-  const [linesRes, shipRes] = await Promise.all([
-    supabase
-      .from("signet_pos")
-      .select("po_number, sku, model, description, order_qty, order_status, scraped_at")
-      .eq("po_number", so)
-      .order("scraped_at", { ascending: false })
-      .limit(10000),
-    supabase
-      .from("shipments")
-      .select("vendor_po, vendor")
-      .eq("signet_po_number", so)
-      .is("deleted_at", null),
+  // Paged: .limit(10000) is still cut to 1000 rows by PostgREST, and every
+  // re-scrape adds another copy of each SKU.
+  const [lineRows, shipRows] = await Promise.all([
+    fetchAll(() =>
+      supabase
+        .from("signet_pos")
+        .select("po_number, sku, model, description, order_qty, order_status, scraped_at")
+        .eq("po_number", so)
+        .order("scraped_at", { ascending: false })
+        .order("id", { ascending: true })
+    ),
+    fetchAll(() =>
+      supabase
+        .from("shipments")
+        .select("vendor_po, vendor")
+        .eq("signet_po_number", so)
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+    ),
   ]);
-  if (linesRes.error) throw linesRes.error;
-  if (shipRes.error) throw shipRes.error;
 
   // newest scrape per SKU wins (signet_pos gets re-scraped repeatedly)
   const seen = new Set();
   const soLines = [];
-  for (const l of linesRes.data || []) {
+  for (const l of lineRows) {
     if (seen.has(l.sku)) continue;
     seen.add(l.sku);
     if (!LIVE_STATUSES.includes(l.order_status)) continue;
@@ -74,16 +80,18 @@ export async function checkSoAgainstLivePos(supabase, soNumber) {
   }
 
   const vendorPos = Array.from(
-    new Set((shipRes.data || []).map((s) => String(s.vendor_po).trim()).filter(Boolean))
+    new Set(shipRows.map((s) => String(s.vendor_po).trim()).filter(Boolean))
   );
 
   // Pull each internal PO's real lines from QuickBooks, one at a time — the
-  // connector serves one QuickBooks call at a time regardless, and this is a
-  // manual click against a handful of POs, not a batch job.
+  // connector serves one QuickBooks call at a time regardless, and qbFetch's
+  // timeout starts at dispatch, so fanning out would burn each request's
+  // timeout budget waiting its turn (see QB_SYNC_CONCURRENCY). Deliberately
+  // serial. This is a manual click against a handful of POs, not a batch job.
   const checkedPos = [];
   const poQtyByModel = new Map(); // normalized model -> summed quantity
   for (const refNumber of vendorPos) {
-    const vendorRow = (shipRes.data || []).find((s) => String(s.vendor_po).trim() === refNumber);
+    const vendorRow = shipRows.find((s) => String(s.vendor_po).trim() === refNumber);
     try {
       const po = await findPurchaseOrder(refNumber);
       if (!po) {
