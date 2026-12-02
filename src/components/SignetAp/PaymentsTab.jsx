@@ -6,7 +6,7 @@ import { runSentence, buildRunSummary, comingUpLines, fmtMd, firstName, hiddenRe
 import { Chip, btnPrimary, cardCls, headCls, money, rowCls, TH, THEAD } from "./ui";
 import { UpcomingDetail } from "./UpcomingTab";
 import QbPaymentDialog from "./QbPaymentDialog";
-import { isRunPosted, planPayment } from "../../utils/signetQbPayment";
+import { isRunPosted, matchRunPayments, planPayment, seenText } from "../../utils/signetQbPayment";
 
 function Section({ title, count, total, tone, defaultOpen = false, note, children }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -111,8 +111,10 @@ function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle, qb
   }, [lines, deductions, qb.invoices, covered, linked]);
   const qbByNum = useMemo(() => (covered ? new Map(qb.invoices.map((q) => [q.num, q])) : null), [covered, qb.invoices]);
   // Cheap check for the button label only (saved CM# counts as in QuickBooks); the dialog re-plans after a live QuickBooks lookup.
-  const quick = useMemo(() => planPayment({ run, lines, deductions, qbByNum, linked }), [run, lines, deductions, qbByNum, linked]);
   const posted = isRunPosted(run);
+  const seen = useMemo(() => matchRunPayments({ run, lines, qbPayments: qb.payments, linked }), [run, lines, qb.payments, linked]);
+  const quick = useMemo(() => planPayment({ run, lines, deductions, qbByNum, linked, seen: qb.status === "ok" ? seen : undefined }), [run, lines, deductions, qbByNum, linked, seen, qb.status]);
+  const inQb = !posted && seen.status === "recorded";
   const sum = open ? buildRunSummary(v) : null;
   const chk = open && v.qbChecked ? appliedGap(v.header.net_paid, v.applied) : null;
   return (
@@ -120,18 +122,23 @@ function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle, qb
       <div onClick={onToggle} className={`${GRID} cursor-pointer items-center py-3 text-sm hover:bg-gray-50`}>
         <span>{fmtMd(run.payment_date)}</span>
         <span className="text-[#4b5563]">{run.sap_payment_no}</span>
-        <span>{runSentence(v)}</span>
+        <span>
+          {runSentence(v)}
+          {seen.status !== "none" && seen.status !== "unknown" && !posted && (
+            <span className={`block text-[13px] ${seen.status === "recorded" ? "font-semibold text-[#166534]" : "font-semibold text-[#9a3412]"}`}>{seenText(seen)}</span>
+          )}
+        </span>
         <span className="text-right font-semibold tabular-nums">{money(run.net_paid)}</span>
         <span className="flex justify-end" onClick={stop}>
           {posted
             ? <span className="text-[13px] font-semibold text-[#166534]" title={run.approved_at ? `Posted ${fmtMd((run.approved_at || "").slice(0, 10))}${run.approved_by ? ` by ${firstName(run.approved_by)}` : ""}` : undefined}>Posted to QB {run.qb_payment_ref || run.sap_payment_no}</span>
-            : <button onClick={() => setPosting(true)} disabled={!qbEnabled} title={!qbEnabled ? "QuickBooks integration is off (Settings)" : quick.status === "blocked" ? `Can't post yet: ${quick.blockers[0]?.text}` : "Review and post this payment to QuickBooks"}
+            : <button onClick={() => setPosting(true)} disabled={!qbEnabled || inQb} title={!qbEnabled ? "QuickBooks integration is off (Settings)" : inQb ? `Already in QuickBooks as payment ${seen.payment?.ref_number || seen.payment?.txn_date || ""}`.trim() : quick.status === "blocked" ? `Can't post yet: ${quick.blockers[0]?.text}` : "Review and post this payment to QuickBooks"}
               className={`${btnPrimary} px-[18px] disabled:cursor-not-allowed disabled:opacity-40`}>Approve and post</button>}
         </span>
       </div>
       {posting && (
         <QbPaymentDialog run={run} lines={lines} deductions={deductions} qbByNum={qbByNum} linked={linked} enabled={qbEnabled} onClose={() => setPosting(false)}
-          onLookUp={paymentPost.lookUp} onPreview={paymentPost.preview} onCreate={paymentPost.create} />
+          onLookUp={paymentPost.lookUp} onLoadPayments={paymentPost.loadPayments} onPreview={paymentPost.preview} onCreate={paymentPost.create} />
       )}
       {open && (
         <div className="mb-3.5 ml-[106px] rounded-[10px] bg-[#f9fafb] px-[18px] py-3.5 text-sm">

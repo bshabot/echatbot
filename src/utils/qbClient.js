@@ -793,6 +793,19 @@ export async function findPayment(refNumber, customer = QB_SALES_ORDER_CUSTOMER)
 }
 
 /**
+ * GET /payments for the customer in a date window (read-only): every payment with the invoices it was applied to
+ * (applied_to[{invoice_ref, amount, txn_type, ...}]). Used to see what was already entered by hand. GATED.
+ */
+export async function fetchQbPayments({ settings, dateFrom, dateTo, customer = QB_SALES_ORDER_CUSTOMER, timeoutMs = 180000 } = {}) {
+  if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off", rows: [] };
+  const qs = new URLSearchParams({ customer, limit: "1000" });
+  if (dateFrom) qs.set("date_from", dateFrom);
+  if (dateTo) qs.set("date_to", dateTo);
+  const rows = await qbFetch(`/payments?${qs}`, { timeoutMs });
+  return { rows: Array.isArray(rows) ? rows : [] };
+}
+
+/**
  * POST /payments (ReceivePayment). payload = connector PaymentCreate: customer, txn_date, ref_number (= SAP Payment#),
  * amount (the CASH), deposit_to, payment_method, memo, applied_to[{invoice_ref, amount, credits?[{credit_ref, amount}]}].
  * `credits` needs connector >= 0.13.2. dryRun defaults to TRUE: validates, returns the exact qbXML and the duplicate

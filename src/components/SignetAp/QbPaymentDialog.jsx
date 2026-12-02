@@ -3,12 +3,15 @@
 // exact qbXML, look for an existing payment with this number. Nothing is created until "Post to QuickBooks" is clicked,
 // and that button stays disabled unless the run is not blocked, the totals match and the dry run is clean.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PAYMENT_DEFAULTS, buildPaymentPayload, paymentDryRunState, planPayment } from "../../utils/signetQbPayment";
+import { PAYMENT_DEFAULTS, buildPaymentPayload, matchRunPayments, paymentDryRunState, planPayment } from "../../utils/signetQbPayment";
 import { btnOutline, btnPrimary, money } from "./ui";
 
-export default function QbPaymentDialog({ run, lines, deductions, qbByNum, linked, enabled, onClose, onLookUp, onPreview, onCreate }) {
+const extrasText = (m) => `The QuickBooks payment also applies to ${m.extras.length} invoice${m.extras.length === 1 ? "" : "s"} that are not in this Signet payment: ${m.extras.slice(0, 6).map((x) => x.ref).join(", ")}${m.extras.length > 6 ? ", ..." : ""}.`;
+
+export default function QbPaymentDialog({ run, lines, deductions, qbByNum, linked, enabled, onClose, onLookUp, onLoadPayments, onPreview, onCreate }) {
   const [cmByRef, setCmByRef] = useState(undefined); // undefined = looking up, Map = done, null = lookup failed
   const [lookupError, setLookupError] = useState("");
+  const [payments, setPayments] = useState(undefined); // fresh GET /payments: undefined = loading, null = failed, array = done
   const [fields, setFields] = useState({ payment_method: PAYMENT_DEFAULTS.payment_method, deposit_to: PAYMENT_DEFAULTS.deposit_to, memo: "" });
   const [check, setCheck] = useState(null);
   const [result, setResult] = useState(null);
@@ -17,8 +20,9 @@ export default function QbPaymentDialog({ run, lines, deductions, qbByNum, linke
   useEffect(() => () => { alive.current = false; clearTimeout(timer.current); }, []);
 
   useEffect(() => {
-    if (!enabled) { setCmByRef(null); return; }
+    if (!enabled) { setCmByRef(null); setPayments(null); return; }
     let live = true;
+    onLoadPayments().then((r) => { if (live) setPayments(r); }).catch(() => { if (live) setPayments(null); });
     onLookUp(lines, deductions)
       .then((m) => { if (live) setCmByRef(m); })
       .catch((e) => { if (live) { setCmByRef(null); setLookupError(`Couldn't look up the credit memos in QuickBooks: ${e.message}`); } });
@@ -27,9 +31,10 @@ export default function QbPaymentDialog({ run, lines, deductions, qbByNum, linke
   }, [enabled]);
 
   const plan = useMemo(() => {
-    if (cmByRef === undefined) return null;
-    return planPayment({ run, lines, deductions, qbByNum, linked, cmByRef, defaults: fields });
-  }, [run, lines, deductions, qbByNum, linked, cmByRef, fields]);
+    if (cmByRef === undefined || payments === undefined) return null;
+    const seen = matchRunPayments({ run, lines, qbPayments: payments, linked }); // a fresh read of QuickBooks payments, never a stale list
+    return planPayment({ run, lines, deductions, qbByNum, linked, cmByRef, defaults: fields, seen });
+  }, [run, lines, deductions, qbByNum, linked, cmByRef, fields, payments]);
   const payload = useMemo(() => (plan?.status === "ready" ? buildPaymentPayload(plan, fields) : null), [plan, fields]);
   const key = payload ? JSON.stringify(payload) : "";
 
@@ -85,7 +90,7 @@ export default function QbPaymentDialog({ run, lines, deductions, qbByNum, linke
 
               {plan.blockers.length > 0 && (
                 <div className="rounded-[10px] border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">
-                  <div className="font-semibold">{plan.status === "posted" ? "Already posted" : "Can't post this payment yet"}</div>
+                  <div className="font-semibold">{plan.status === "posted" || plan.status === "in-qb" ? "Already in QuickBooks" : "Can't post this payment yet"}</div>
                   <ul className="mt-1 list-disc pl-5">
                     {plan.blockers.map((b) => (
                       <li key={b.code}>{b.text}{b.items.length > 0 && <span className="block text-[13px]">{b.items.slice(0, 12).join(", ")}{b.items.length > 12 ? `, and ${b.items.length - 12} more` : ""}</span>}</li>
@@ -93,6 +98,8 @@ export default function QbPaymentDialog({ run, lines, deductions, qbByNum, linke
                   </ul>
                 </div>
               )}
+
+              {plan.seen && plan.seen.extras.length > 0 && <div className="text-[13px] text-[#4b5563]">{extrasText(plan.seen)}</div>}
 
               {plan.status === "ready" && (
                 <>

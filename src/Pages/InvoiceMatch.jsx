@@ -79,7 +79,7 @@ export default function InvoiceMatch() {
           {sa.loaded && !rows.length && <div className="rounded-lg border bg-white p-6 text-center text-gray-500">No Signet data saved yet. Use &quot;Upload export&quot; (top right) with the Signet .xlsx.</div>}
           {sa.loaded && rows.length > 0 && (
             <>
-              {tab === "payments" && <PaymentsTab rows={rows} runs={runs} deductions={sa.deductions} qb={qb} qbFrom={qbFrom} linked={linked} upcoming={upcoming} missing={missing} today={today} qbEnabled={sa.qbEnabled} paymentPost={{ lookUp: sa.lookUpCreditMemos, preview: sa.previewPayment, create: sa.createPaymentInQb }} />}
+              {tab === "payments" && <PaymentsTab rows={rows} runs={runs} deductions={sa.deductions} qb={qb} qbFrom={qbFrom} linked={linked} upcoming={upcoming} missing={missing} today={today} qbEnabled={sa.qbEnabled} paymentPost={{ loadPayments: sa.loadQbPayments, lookUp: sa.lookUpCreditMemos, preview: sa.previewPayment, create: sa.createPaymentInQb }} />}
               {tab === "chargebacks" && <ChargebacksTab deductions={sa.deductions} rowsByVim={rowsByVim} onDispute={sa.disputeDeductions} onUndispute={sa.undisputeDeductions} onNote={sa.saveDeductionNote} onMarkDone={sa.markDone} qbEnabled={sa.qbEnabled} onQbPreview={sa.previewQb} onQbCreate={sa.createInQb} memoEdit={{ load: sa.loadCmForMemo, preview: sa.previewMemoEdit, update: sa.updateMemoInQb }} view={cbView} onView={setCbView} />}
               {tab === "issues" && <IssuesTab issues={issues} notes={notes} qb={qb} onSave={sa.saveNoteRow} view={issuesView} onView={setIssuesView} />}
             </>

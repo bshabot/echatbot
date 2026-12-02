@@ -80,6 +80,80 @@ export function allocateCredits(invoices, credits) {
   return { applications: apps.map((a) => ({ invoice_ref: a.invoice_ref, amount: a.amount, credits: a.credits })), unplaced };
 }
 
+// ── payments Ezra (or this page) already entered in QuickBooks ──────────────────────────────────────────────
+// GET /payments gives every payment with applied_to[{invoice_ref, amount, txn_type,...}]. A Signet run is "in QB" when
+// QuickBooks payments are applied to its invoices (Vendor Invoice# == QB invoice ref, or the Mark-matched QB number).
+export const RECORDED_SHARE = 0.8; // with a payment numbered like the SAP Payment#, this share of the invoices counts as recorded
+const isInvoiceApp = (a) => !a.txn_type || /invoice/i.test(a.txn_type);
+
+/** The QB invoice numbers a run would apply to (plain invoices only: no credits, RP repayments or dropship). */
+export function runInvoiceRefs(lines, linked = new Map()) {
+  const out = [];
+  for (const l of lines || []) {
+    if (isCredit(l)) continue;
+    const c = classifyRef(l.vendor_invoice);
+    if (c.isRepayment || c.kind === "dropship") continue;
+    out.push(linked.get(l.vendor_invoice) || l.vendor_invoice);
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Compare one Signet run with the QB payments already entered.
+ *   qbPayments: GET /payments rows, or null when they were not loaded -> { status: "unknown" }.
+ * status: "recorded" (all the run's invoices are applied in QB, or the payment has the SAP Payment# as its number and
+ *         >= 80% are), "partly" (some applied, or a payment carries this number), "none".
+ * Payments with nothing applied (unused cash) only matter when their number equals the SAP Payment#.
+ */
+export function matchRunPayments({ run, lines, qbPayments, linked = new Map() }) {
+  if (!qbPayments) return { status: "unknown", payment: null, payments: [], refMatch: false, covered: [], missing: [], total: 0, extras: [], appliedAmount: 0, qbAmount: null, diff: null };
+  const no = clean(run?.sap_payment_no);
+  const refs = runInvoiceRefs(lines, linked);
+  const inRun = new Set(refs);
+  const allNums = new Set((lines || []).flatMap((l) => [l.vendor_invoice, linked.get(l.vendor_invoice)]).filter(Boolean));
+  const cands = [];
+  for (const p of qbPayments) {
+    const apps = (p.applied_to || []).filter(isInvoiceApp);
+    const hit = apps.filter((a) => inRun.has(a.invoice_ref));
+    const refMatch = !!no && clean(p.ref_number) === no;
+    if (!hit.length && !refMatch) continue;
+    cands.push({ p, apps, hit, refMatch });
+  }
+  cands.sort((a, b) => b.hit.length - a.hit.length || Number(b.refMatch) - Number(a.refMatch) || String(b.p.txn_date).localeCompare(String(a.p.txn_date)));
+  const covered = new Set();
+  let appliedC = 0;
+  const seenInv = new Set();
+  for (const c of cands) for (const a of c.hit) {
+    covered.add(a.invoice_ref);
+    if (!seenInv.has(a.invoice_ref)) { seenInv.add(a.invoice_ref); appliedC += cents(a.amount); }
+  }
+  const refMatch = cands.some((c) => c.refMatch);
+  const total = refs.length;
+  const share = total ? covered.size / total : 0;
+  let status = "none";
+  if (cands.length) status = (total > 0 && covered.size === total) || (refMatch && share >= RECORDED_SHARE) ? "recorded" : "partly";
+  const primary = cands[0]?.p || null;
+  const extras = [];
+  for (const c of cands) for (const a of c.apps) if (!allNums.has(a.invoice_ref)) extras.push({ ref: a.invoice_ref, amount: Number(a.amount), payment_ref: c.p.ref_number });
+  const qbAmount = primary ? r2(Number(primary.amount)) : null;
+  const net = r2(Number(run?.net_paid) || 0);
+  return {
+    status, payment: primary, payments: cands.map((c) => c.p), refMatch, total, covered: refs.filter((r) => covered.has(r)), missing: refs.filter((r) => !covered.has(r)),
+    extras, appliedAmount: fromCents(appliedC), qbAmount, diff: qbAmount == null ? null : r2(qbAmount - net),
+  };
+}
+
+/** The small line under a run on the Payments tab ("" when QuickBooks has nothing for it). */
+export function seenText(m) {
+  if (!m || m.status === "none" || m.status === "unknown") return "";
+  const label = m.payment?.ref_number ? m.payment.ref_number : m.payment?.txn_date || "no number";
+  const diff = m.diff != null && Math.abs(m.diff) >= 0.005 ? `, ${money(Math.abs(m.diff))} ${m.diff > 0 ? "more" : "less"} than Signet paid` : "";
+  if (m.status === "recorded") return `In QB: payment ${label} ${money(m.qbAmount)} (applies to ${m.covered.length} of ${m.total} invoices)${diff}`;
+  return m.covered.length || m.total === 0
+    ? `Partly in QB: ${m.covered.length} of ${m.total} invoices (payment ${label} ${money(m.qbAmount)})${diff}`
+    : `Partly in QB: payment ${label} ${money(m.qbAmount)} has this number but none of these invoices are applied`;
+}
+
 /**
  * Plan the QB payment for one run.
  *   run: signet_payment_runs row. lines: this run's signet_ap_rows. deductions: signet_deductions rows.
@@ -91,20 +165,30 @@ export function allocateCredits(invoices, credits) {
  * Returns { status: "ready" | "blocked" | "posted", blockers: [{code, text, items}], ... } and, when ready, `payload`
  * (the exact body for POST /payments minus dry_run).
  */
-export function planPayment({ run, lines, deductions = [], qbByNum, linked = new Map(), cmByRef = null, defaults = {} }) {
+export function planPayment({ run, lines, deductions = [], qbByNum, linked = new Map(), cmByRef = null, defaults = {}, seen }) {
   const blockers = [];
   const block = (code, text, items = []) => blockers.push({ code, text, items });
   const no = clean(run?.sap_payment_no);
   const out = {
     sap_payment_no: no, payment_date: run?.payment_date || null, net_paid: r2(Number(run?.net_paid) || 0),
     invoices: [], credits: [], repayments: [], dropship: [], applications: [], cash: 0, gap: null,
-    invoiceTotal: 0, creditTotal: 0, unappliedCash: 0, blockers, status: "blocked", payload: null,
+    invoiceTotal: 0, creditTotal: 0, unappliedCash: 0, blockers, status: "blocked", payload: null, seen: seen || null,
   };
 
   if (isRunPosted(run)) {
     out.status = "posted";
     block("posted", `Already posted to QuickBooks${clean(run.qb_payment_ref) ? ` as ${clean(run.qb_payment_ref)}` : ""}.`);
     return out;
+  }
+  // Payments already in QuickBooks (seen === undefined: not asked; null: could not be loaded, so we can't rule out a duplicate)
+  if (seen === null || seen?.status === "unknown") block("qb-payments-not-loaded", "QuickBooks payments could not be loaded, so we can't rule out that this one is already entered. Reload from QuickBooks and try again.");
+  else if (seen?.status === "recorded") {
+    out.status = "in-qb"; out.seen = seen;
+    block("already-in-qb", `Already in QuickBooks as payment ${seen.payment?.ref_number || seen.payment?.txn_date || ""}`.trim() + ".");
+    return out;
+  } else if (seen?.status === "partly") {
+    out.seen = seen;
+    block("partly-in-qb", `${seen.covered.length} of ${seen.total} invoices are already applied in QuickBooks (payment ${seen.payment?.ref_number || seen.payment?.txn_date || "no number"}). Fix it in QuickBooks first, then reload.`, seen.covered);
   }
   if (!no) block("no-payment-no", "This run has no SAP Payment#.");
   else if (no.length > QB_PAYMENT_REF_MAX) block("ref-too-long", `SAP Payment# ${no} is longer than QuickBooks allows for a payment (max ${QB_PAYMENT_REF_MAX}).`);

@@ -177,3 +177,84 @@ test("saved fields lock the run", () => {
   const f = savedFieldsAfterPayment({ ref: NO, txnId: "P-9", amount: 1200, who: "kevin@x.com", at: "2026-12-02T10:00:00Z" });
   assert.deepEqual(f, { status: "posted", qb_txn_id: "P-9", qb_payment_ref: NO, qb_payment_amount: 1200, approved_by: "kevin@x.com", approved_at: "2026-12-02T10:00:00Z" });
 });
+
+// ── payments already in QuickBooks ──
+import { matchRunPayments, seenText, runInvoiceRefs } from "../src/utils/signetQbPayment.js";
+const qp = (ref, amount, apps, extra = {}) => ({ txn_id: `P-${ref}`, ref_number: ref, txn_date: "2026-11-16", amount: String(amount), unused_amount: "0.00", applied_to: apps.map(([r, a]) => ({ txn_type: "Invoice", invoice_ref: r, amount: String(a) })), ...extra });
+const mlines = [inv("1", "692001", 1000), inv("2", "692002", 500), inv("3", "692003", 250), cred("4", "CB01520871", 100), inv("5", "CB01520871RP", 100), inv("6", "612345678", 40)];
+const mrun = { sap_payment_no: NO, payment_date: "2026-11-16", net_paid: 1790 };
+const match = (qbPayments, o = {}) => matchRunPayments({ run: mrun, lines: mlines, qbPayments, ...o });
+
+test("only plain invoices count (no credits, RP, dropship); Mark-matched number is used", () => {
+  assert.deepEqual(runInvoiceRefs(mlines), ["692001", "692002", "692003"]);
+  assert.deepEqual(runInvoiceRefs(mlines, new Map([["692002", "Q-2"]])), ["692001", "Q-2", "692003"]);
+});
+
+test("recorded: every invoice applied by a QB payment", () => {
+  const m = match([qp("11 16", 1790, [["692001", 1000], ["692002", 500], ["692003", 250]])]);
+  assert.equal(m.status, "recorded");
+  assert.equal(m.covered.length, 3);
+  assert.equal(m.diff, 0);
+  assert.equal(seenText(m), "In QB: payment 11 16 $1,790.00 (applies to 3 of 3 invoices)");
+});
+
+test("recorded across two payments, and a different amount is shown", () => {
+  const m = match([qp("a", 1200, [["692001", 1000], ["692002", 200]]), qp("b", 600, [["692002", 300], ["692003", 250]])]);
+  assert.equal(m.status, "recorded");
+  assert.match(seenText(m), /applies to 3 of 3/);
+  const d = match([qp("11 16", 1800.5, [["692001", 1000], ["692002", 500], ["692003", 250]])]);
+  assert.equal(d.diff, 10.5);
+  assert.match(seenText(d), /\$10\.50 more than Signet paid/);
+});
+
+test("partly: some invoices applied", () => {
+  const m = match([qp("11 16", 1500, [["692001", 1000], ["692002", 500]])]);
+  assert.equal(m.status, "partly");
+  assert.deepEqual(m.missing, ["692003"]);
+  assert.match(seenText(m), /^Partly in QB: 2 of 3 invoices/);
+});
+
+test("none: unrelated payments and a payment with nothing applied (unused cash) are ignored", () => {
+  const m = match([qp("9/8/26", 500, [["999999", 500]]), qp("2009", 700, [], { unused_amount: "700.00" })]);
+  assert.equal(m.status, "none");
+  assert.equal(seenText(m), "");
+  assert.equal(match([]).status, "none");
+});
+
+test("a payment numbered like the SAP Payment# counts even with no invoices applied (partly) and blocks posting", () => {
+  const m = match([qp(NO, 1790, [])]);
+  assert.equal(m.status, "partly");
+  assert.equal(m.refMatch, true);
+  assert.match(seenText(m), /none of these invoices are applied/);
+  const p = planPayment({ run: mrun, lines: mlines, qbByNum: new Map(), seen: m });
+  assert.equal(p.status, "blocked");
+  assert.ok(codes(p).includes("partly-in-qb"));
+});
+
+test("ref = SAP Payment# with most invoices applied is recorded", () => {
+  const m = matchRunPayments({ run: mrun, lines: [...mlines, inv("7", "692004", 10), inv("8", "692005", 10)], qbPayments: [qp(NO, 1, [["692001", 1], ["692002", 1], ["692003", 1], ["692004", 1]])] });
+  assert.equal(m.status, "recorded"); // 4 of 5 = 80%
+});
+
+test("applied invoices that are not in the Signet run are listed", () => {
+  const m = match([qp("11 16", 1790, [["692001", 1000], ["692002", 500], ["692003", 250], ["692777", 80]])]);
+  assert.deepEqual(m.extras, [{ ref: "692777", amount: 80, payment_ref: "11 16" }]);
+});
+
+test("not loaded: unknown, and posting is blocked (can't rule out a duplicate)", () => {
+  assert.equal(matchRunPayments({ run: mrun, lines: mlines, qbPayments: null }).status, "unknown");
+  const p = planPayment({ run: mrun, lines: mlines, qbByNum: new Map(), seen: null });
+  assert.ok(codes(p).includes("qb-payments-not-loaded"));
+});
+
+test("a recorded run is blocked with 'Already in QuickBooks as payment <ref>'", () => {
+  const lines = [inv("1", "692001", 1000)];
+  const m = matchRunPayments({ run: runOf(lines), lines, qbPayments: [qp("11 16", 1000, [["692001", 1000]])] });
+  const p = planPayment({ run: runOf(lines), lines, qbByNum: qbOf(["692001", 1000]), seen: m });
+  assert.equal(p.status, "in-qb");
+  assert.equal(p.payload, null);
+  assert.equal(p.blockers[0].text, "Already in QuickBooks as payment 11 16.");
+  // nothing found in QB: the run can be posted
+  const ok = planPayment({ run: runOf(lines), lines, qbByNum: qbOf(["692001", 1000]), seen: matchRunPayments({ run: runOf(lines), lines, qbPayments: [] }) });
+  assert.equal(ok.status, "ready");
+});

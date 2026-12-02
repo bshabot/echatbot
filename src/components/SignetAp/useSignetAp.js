@@ -6,7 +6,7 @@ import usePersistedState from "../../Hooks/usePersistedState";
 import { useSupabase } from "../SupaBaseProvider";
 import { useAlert } from "../Alerts/AlertContext";
 import { useGenericStore } from "../../store/VendorStore";
-import { fetchQbArTxns, findCreditMemo, findPayment, findSalesOrder, isQbEnabled, isUnknownOutcome, postPayment, postSignetDocument, updateCreditMemoMemo } from "../../utils/qbClient";
+import { fetchQbArTxns, fetchQbPayments, findCreditMemo, findPayment, findSalesOrder, isQbEnabled, isUnknownOutcome, postPayment, postSignetDocument, updateCreditMemoMemo } from "../../utils/qbClient";
 import { creditRefsToLookUp, idempotencyKeyForPayment, isRunPosted, paymentLogText, savedFieldsAfterPayment } from "../../utils/signetQbPayment";
 import { memoEditSaved, AUTO_CAP, autoCmNumber, buildCreditMemoPayload, duplicateState, groupSkipped, idempotencyKeyFor, planAutoPost, runAutoPost, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
 import {
@@ -40,7 +40,7 @@ export default function useSignetAp() {
   const err = useCallback((m) => showAlert(m, { variant: "error" }), [showAlert]);
   const who = session?.user?.email ?? null;
   const [data, setData] = useState({ rows: [], runs: [], deductions: [], notes: {}, loaded: false });
-  const [qb, setQb] = useState({ status: "idle", invoices: null, error: null });
+  const [qb, setQb] = useState({ status: "idle", invoices: null, error: null, payments: null });
   const [busy, setBusy] = useState("");
   // Auto-post settings: saved per browser (same mechanism as the page's other settings). OFF by default; "ask first" ON by default.
   // The question after every upload is the safety step. The only setting: skip the question (hands-off, default OFF).
@@ -71,18 +71,33 @@ export default function useSignetAp() {
   }, [supabase, err]);
   useEffect(() => { load(); }, [load]);
 
+  // Payments already entered in QuickBooks (read-only GET /payments, same window). A failure here leaves payments = null,
+  // which blocks "Approve and post" (we can't rule out a duplicate) but never breaks the invoice pull.
+  const loadQbPayments = useCallback(async () => {
+    const today = localToday();
+    try {
+      const res = await fetchQbPayments({ settings, dateFrom: qbWindowStart(today, QB_DAYS), dateTo: today });
+      if (res.skipped) return null;
+      setQb((q) => ({ ...q, payments: res.rows, paymentsError: null }));
+      return res.rows;
+    } catch (e) {
+      setQb((q) => ({ ...q, payments: null, paymentsError: e.message }));
+      return null;
+    }
+  }, [settings]);
   const fetchQb = useCallback(async () => {
-    if (!isQbEnabled(settings)) return setQb({ status: "off", invoices: null, error: null });
+    if (!isQbEnabled(settings)) return setQb({ status: "off", invoices: null, error: null, payments: null });
     setQb((q) => ({ ...q, status: "loading", error: null }));
     try {
       const today = localToday();
       const res = await fetchQbArTxns({ settings, dateFrom: qbWindowStart(today, QB_DAYS), dateTo: today });
-      setQb({ status: "ok", invoices: qbInvoicesFrom(res.rows), error: null });
+      setQb((q) => ({ ...q, status: "ok", invoices: qbInvoicesFrom(res.rows), error: null }));
+      await loadQbPayments();
     } catch (e) {
-      setQb({ status: "error", invoices: null, error: e.message });
+      setQb({ status: "error", invoices: null, error: e.message, payments: null });
       err(`QuickBooks: ${e.message} (needs the office network). Signet-only parts still work.`);
     }
-  }, [settings, err]);
+  }, [settings, err, loadQbPayments]);
   useEffect(() => { // pull QB once, automatically, when the saved data is in and QB is on
     if (data.loaded && settings && !qbTried.current) { qbTried.current = true; fetchQb(); }
   }, [data.loaded, settings, fetchQb]);
@@ -335,5 +350,5 @@ export default function useSignetAp() {
     return !error;
   };
 
-  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, lookUpCreditMemos, previewPayment, createPaymentInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
+  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, lookUpCreditMemos, loadQbPayments, previewPayment, createPaymentInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
 }
