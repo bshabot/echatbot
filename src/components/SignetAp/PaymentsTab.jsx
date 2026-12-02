@@ -3,8 +3,10 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import usePersistedState from "../../Hooks/usePersistedState";
 import { buildRunView, appliedGap, DEDUCTION_LABEL } from "../../utils/signetAp";
 import { runSentence, buildRunSummary, comingUpLines, fmtMd, firstName, hiddenRepaymentsAll, hiddenText, repaymentsComing, repaymentsComingGroups } from "../../utils/signetApView";
-import { Chip, PostButton, cardCls, headCls, money, rowCls, TH, THEAD } from "./ui";
+import { Chip, btnPrimary, cardCls, headCls, money, rowCls, TH, THEAD } from "./ui";
 import { UpcomingDetail } from "./UpcomingTab";
+import QbPaymentDialog from "./QbPaymentDialog";
+import { isRunPosted, planPayment } from "../../utils/signetQbPayment";
 
 function Section({ title, count, total, tone, defaultOpen = false, note, children }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -96,8 +98,9 @@ function RunLines({ v, why }) {
 const GRID = "grid grid-cols-[90px_130px_minmax(0,1fr)_150px_190px] gap-4";
 const stop = (e) => e.stopPropagation();
 
-function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle }) {
+function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle, qbEnabled, paymentPost }) {
   const [showLines, setShowLines] = useState(false);
+  const [posting, setPosting] = useState(false);
   const covered = qb.status === "ok" && lines.every((l) => !l.posting_date || l.posting_date >= qbFrom);
   const why = qb.status === "ok" ? `The QuickBooks pull starts ${qbFrom}; this run has older invoices.`
     : qb.status === "off" ? "QuickBooks integration is off (Settings)." : qb.status === "loading" ? "Loading QuickBooks…"
@@ -106,6 +109,10 @@ function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle }) 
     const byNum = covered ? new Map(qb.invoices.map((q) => [q.num, q])) : null;
     return buildRunView(lines, { qbByNum: byNum, deductions, lookup: (l) => (linked.has(l.vendor_invoice) ? byNum.get(linked.get(l.vendor_invoice)) : null) });
   }, [lines, deductions, qb.invoices, covered, linked]);
+  const qbByNum = useMemo(() => (covered ? new Map(qb.invoices.map((q) => [q.num, q])) : null), [covered, qb.invoices]);
+  // Cheap check for the button label only (saved CM# counts as in QuickBooks); the dialog re-plans after a live QuickBooks lookup.
+  const quick = useMemo(() => planPayment({ run, lines, deductions, qbByNum, linked }), [run, lines, deductions, qbByNum, linked]);
+  const posted = isRunPosted(run);
   const sum = open ? buildRunSummary(v) : null;
   const chk = open && v.qbChecked ? appliedGap(v.header.net_paid, v.applied) : null;
   return (
@@ -116,11 +123,16 @@ function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle }) 
         <span>{runSentence(v)}</span>
         <span className="text-right font-semibold tabular-nums">{money(run.net_paid)}</span>
         <span className="flex justify-end" onClick={stop}>
-          {run.status === "posted"
-            ? <span className="text-[13px] font-semibold text-[#166534]">Posted {fmtMd((run.approved_at || "").slice(0, 10))}{run.approved_by ? ` by ${firstName(run.approved_by)}` : ""}</span>
-            : <PostButton className="px-[18px]">Post to QB</PostButton>}
+          {posted
+            ? <span className="text-[13px] font-semibold text-[#166534]" title={run.approved_at ? `Posted ${fmtMd((run.approved_at || "").slice(0, 10))}${run.approved_by ? ` by ${firstName(run.approved_by)}` : ""}` : undefined}>Posted to QB {run.qb_payment_ref || run.sap_payment_no}</span>
+            : <button onClick={() => setPosting(true)} disabled={!qbEnabled} title={!qbEnabled ? "QuickBooks integration is off (Settings)" : quick.status === "blocked" ? `Can't post yet: ${quick.blockers[0]?.text}` : "Review and post this payment to QuickBooks"}
+              className={`${btnPrimary} px-[18px] disabled:cursor-not-allowed disabled:opacity-40`}>Approve and post</button>}
         </span>
       </div>
+      {posting && (
+        <QbPaymentDialog run={run} lines={lines} deductions={deductions} qbByNum={qbByNum} linked={linked} enabled={qbEnabled} onClose={() => setPosting(false)}
+          onLookUp={paymentPost.lookUp} onPreview={paymentPost.preview} onCreate={paymentPost.create} />
+      )}
       {open && (
         <div className="mb-3.5 ml-[106px] rounded-[10px] bg-[#f9fafb] px-[18px] py-3.5 text-sm">
           <div className="grid grid-cols-[1fr_140px] gap-y-2">
@@ -222,7 +234,7 @@ function Missing({ missing, qb }) {
   );
 }
 
-export default function PaymentsTab({ rows, runs, deductions, qb, qbFrom, linked, upcoming, missing, today }) {
+export default function PaymentsTab({ rows, runs, deductions, qb, qbFrom, linked, upcoming, missing, today, qbEnabled, paymentPost }) {
   const [open, setOpen] = usePersistedState("signetap.run", null);
   const [limit, setLimit] = useState(10);
   const hidden = useMemo(() => hiddenRepaymentsAll(rows, deductions), [rows, deductions]);
@@ -239,7 +251,7 @@ export default function PaymentsTab({ rows, runs, deductions, qb, qbFrom, linked
         <div className={`${GRID} ${headCls}`}><span>Paid</span><span>Signet payment</span><span>What&apos;s in it</span><span className="text-right">Net paid</span><span /></div>
         {!runs.length && <div className="py-6 text-center text-gray-400">No payment runs yet. Upload the Signet export.</div>}
         {runs.slice(0, limit).map((r) => (
-          <RunRow key={r.sap_payment_no} run={r} lines={byRun.get(r.sap_payment_no) || []} deductions={deductions} qb={qb} qbFrom={qbFrom} linked={linked}
+          <RunRow key={r.sap_payment_no} run={r} lines={byRun.get(r.sap_payment_no) || []} deductions={deductions} qb={qb} qbFrom={qbFrom} linked={linked} qbEnabled={qbEnabled} paymentPost={paymentPost}
             open={open === r.sap_payment_no} onToggle={() => setOpen(open === r.sap_payment_no ? null : r.sap_payment_no)} />
         ))}
         {runs.length > limit && <button onClick={() => setLimit(limit + 15)} className="min-h-[44px] self-start text-sm text-[#1d4ed8] underline">Show older payments ({runs.length - limit} more)</button>}

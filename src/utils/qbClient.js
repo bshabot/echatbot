@@ -774,6 +774,46 @@ export async function postSignetDocument(kind, payload, { settings, dryRun = tru
 }
 
 /**
+ * GET /payments?ref_number= — the QuickBooks payments with this check/ACH number for the customer (read-only).
+ * Returns the first match or null. The duplicate guard for "Approve and post": a Signet SAP Payment# is the ref.
+ */
+export async function findPayment(refNumber, customer = QB_SALES_ORDER_CUSTOMER) {
+  if (!refNumber) return null;
+  const q = `ref_number=${encodeURIComponent(refNumber)}&customer=${encodeURIComponent(customer)}`;
+  try {
+    const rows = await qbFetch(`/payments?${q}`);
+    return Array.isArray(rows) && rows.length ? rows[0] : null;
+  } catch (e) {
+    if (!(e instanceof QbError)) throw e;
+    if (e.status === 404) return null;
+    const text = `${e.message || ""} ${typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail || "")}`;
+    if (/could not be found|not found in quickbooks/i.test(text)) return null;
+    throw e;
+  }
+}
+
+/**
+ * POST /payments (ReceivePayment). payload = connector PaymentCreate: customer, txn_date, ref_number (= SAP Payment#),
+ * amount (the CASH), deposit_to, payment_method, memo, applied_to[{invoice_ref, amount, credits?[{credit_ref, amount}]}].
+ * `credits` needs connector >= 0.13.2. dryRun defaults to TRUE: validates, returns the exact qbXML and the duplicate
+ * check, creates nothing. Only `dryRun: false` writes (keyed `pay:{ref_number}` so a retry can't post twice).
+ */
+export function createPayment(payload, { dryRun = true, idempotencyKey } = {}) {
+  if (!payload || !payload.customer || !payload.ref_number) {
+    throw new QbError("createPayment: `customer` and `ref_number` (SAP Payment#) are required");
+  }
+  const real = dryRun === false;
+  const headers = real ? { "Idempotency-Key": idempotencyKey || `pay:${payload.ref_number}` } : undefined;
+  return qbFetch("/payments", { method: "POST", body: { ...payload, dry_run: !real }, headers });
+}
+
+/** Gated wrapper: no-op unless the QB integration is on in Settings. */
+export async function postPayment(payload, { settings, dryRun = true, idempotencyKey } = {}) {
+  if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off" };
+  return createPayment(payload, { dryRun, idempotencyKey });
+}
+
+/**
  * PATCH /sales-orders/{ref_number} — update header fields, existing lines
  * (by txn_line_id), and/or append new lines in one call. `payload` matches
  * the connector's SalesOrderUpdate schema — send only what changes; any

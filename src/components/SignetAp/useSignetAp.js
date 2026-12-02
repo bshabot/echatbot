@@ -6,7 +6,8 @@ import usePersistedState from "../../Hooks/usePersistedState";
 import { useSupabase } from "../SupaBaseProvider";
 import { useAlert } from "../Alerts/AlertContext";
 import { useGenericStore } from "../../store/VendorStore";
-import { fetchQbArTxns, findCreditMemo, findSalesOrder, isQbEnabled, isUnknownOutcome, postSignetDocument, updateCreditMemoMemo } from "../../utils/qbClient";
+import { fetchQbArTxns, findCreditMemo, findPayment, findSalesOrder, isQbEnabled, isUnknownOutcome, postPayment, postSignetDocument, updateCreditMemoMemo } from "../../utils/qbClient";
+import { creditRefsToLookUp, idempotencyKeyForPayment, isRunPosted, paymentLogText, savedFieldsAfterPayment } from "../../utils/signetQbPayment";
 import { memoEditSaved, AUTO_CAP, autoCmNumber, buildCreditMemoPayload, duplicateState, groupSkipped, idempotencyKeyFor, planAutoPost, runAutoPost, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
 import {
   parseSignetExport, diffSignetRows, derivePaymentRuns, deriveDeductions, planDeductionWrites, planRunWrites, qbInvoicesFrom, qbWindowStart, splitByDataStart, DATA_START, applyDataStart,
@@ -177,6 +178,43 @@ export default function useSignetAp() {
     }
   };
 
+  // ── Approve and post: ONE QuickBooks payment per SAP Payment#. Manual, one run at a time (never automatic).
+  //    Dialog: look up the credit memos -> plan -> dry run -> explicit click -> createPaymentInQb (re-checks QB first). ──
+  const lookUpCreditMemos = async (lines, deductions) => {
+    const m = new Map();
+    for (const ref of creditRefsToLookUp(lines, deductions)) {
+      const cm = await findCreditMemo(ref);
+      if (cm) m.set(ref, cm);
+    }
+    return m;
+  };
+  const previewPayment = useCallback((payload) => postPayment(payload, { settings, dryRun: true }), [settings]);
+  const createPaymentInQb = async (run, plan, payload, { by } = {}) => {
+    const number = plan.sap_payment_no;
+    try {
+      const fresh = (data.runs || []).find((r) => r.sap_payment_no === number);
+      if (isRunPosted(fresh || run)) return { ok: false, message: `Payment ${number} is already posted to QuickBooks. Nothing was created.` };
+      // Re-check right before writing: QuickBooks is the source of truth for "does this payment number exist".
+      const existing = await findPayment(number, payload.customer);
+      if (existing) return { ok: false, message: `QuickBooks already has a payment ${number}. Nothing was created.` };
+      const created = await postPayment(payload, { settings, dryRun: false, idempotencyKey: idempotencyKeyForPayment(number) });
+      if (created?.skipped) return { ok: false, message: "The QuickBooks integration is off in Settings." };
+      const txnId = created?.txn_id || created?.TxnID || "", at = new Date().toISOString();
+      const fields = savedFieldsAfterPayment({ ref: number, txnId, amount: Number(payload.amount), who: by || who, at });
+      setData((st) => ({ ...st, runs: st.runs.map((r) => (r.sap_payment_no === number ? { ...r, ...fields } : r)) }));
+      let saveError = "";
+      const up = await supabase.from("signet_payment_runs").update(fields).eq("sap_payment_no", number);
+      if (up.error) saveError = up.error.message;
+      const lg = await supabase.from("signet_ap_changes").insert({ vim_invoice: `payment:${number}`, field: "qb_payment", old_value: run.status || "new", new_value: paymentLogText(plan, number), changed_at: at });
+      if (lg.error && !saveError) saveError = `log: ${lg.error.message}`;
+      return { ok: true, number, txnId, saveError };
+    } catch (e) {
+      // A timeout means QuickBooks MAY have created it: do not mark the run posted, tell the user to look.
+      if (isUnknownOutcome(e)) return { ok: false, unknown: true, message: `QuickBooks did not answer in time. Payment ${number} may or may not have been created. Check QuickBooks for payment ${number} before trying again.` };
+      return { ok: false, message: e.status === 404 && /not found/i.test(String(e.message)) && !e.detail ? "The QuickBooks connector doesn't know this request (too old: needs 0.13.2)." : e.message };
+    }
+  };
+
   // ── Edit the memo of a credit memo already in QuickBooks (memo == description). Dry run first, explicit confirm. ──
   const loadCmForMemo = async (d) => {
     const cm = await findCreditMemo(d.qb_cm_ref);
@@ -297,5 +335,5 @@ export default function useSignetAp() {
     return !error;
   };
 
-  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
+  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, lookUpCreditMemos, previewPayment, createPaymentInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
 }
