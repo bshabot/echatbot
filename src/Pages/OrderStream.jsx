@@ -6,7 +6,7 @@ import { trackQbProcess } from "../utils/qbSyncStatus";
 import { useQbSyncJobStore } from "../store/QbSyncJobStore";
 import usePersistedState from "../Hooks/usePersistedState";
 import { fetchUpsStatuses, refreshUpsTracking, upsChipMeta } from "../utils/upsStatus";
-import { createOrderLabels, sandboxCheck, boxesFromStored, packSheetPdf, packetPdf, packingSlipPdf, planBoxes, mergeKey, SERVICES } from "../utils/orderstreamLabels";
+import { createOrderLabels, sandboxCheck, boxesFromStored, packSheetPdf, packetPdf, packingSlipPdf, planBoxes, mergeKey, SERVICES, savePacket } from "../utils/orderstreamLabels";
 
 // OrderStream: Signet dropship orders synced from CommerceHub OrderStream by the
 // bridge job (tools/orderstream-bridge) into dropship_jobs. Buttons: retry, void label, pause automation.
@@ -496,10 +496,13 @@ export default function OrderStream() {
   });
 
   // Audit trail of everything that prints or downloads packets/slips (table dropship_print_log). Never blocks the work.
-  async function logPrint(action, { pos = [], trackings = [], pages = null, note = null } = {}) {
+  async function logPrint(action, { pos = [], trackings = [], pages = null, note = null, packet = null } = {}) {
     try {
       const { data: u } = await supabase.auth.getUser();
-      await supabase.from("dropship_print_log").insert({ user_email: u?.user?.email ?? null, action, pos: pos.map(String), trackings, pages, note });
+      const packet_id = packet ? await savePacket(supabase, action, packet) : null;
+      const row = { user_email: u?.user?.email ?? null, action, pos: pos.map(String), trackings, pages, note };
+      const { error } = await supabase.from("dropship_print_log").insert(packet_id ? { ...row, packet_id } : row);
+      if (error && packet_id) await supabase.from("dropship_print_log").insert(row); // packet_id column not migrated yet
     } catch { /* logging must never break printing */ }
   }
 
@@ -530,7 +533,7 @@ export default function OrderStream() {
       );
       const pk = await packetPdf(supabase, res.boxes, `${testMode ? "TEST " : ""}Zales dropship print packet ${(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })()}.pdf`);
       if (!testMode) await markPrinted(res.boxes.flatMap((b) => b.jobs));
-      logPrint(testMode ? "create_labels_test_packet" : "create_labels_packet", { pos: res.boxes.flatMap((b) => b.pos), trackings: res.boxes.map((b) => b.tracking), pages: pk.pages, note: `${res.boxes.length} box(es)` });
+      logPrint(testMode ? "create_labels_test_packet" : "create_labels_packet", { packet: pk, pos: res.boxes.flatMap((b) => b.pos), trackings: res.boxes.map((b) => b.tracking), pages: pk.pages, note: `${res.boxes.length} box(es)` });
       packNote = pk.missing.length ? ` Packing slip not found for PO ${pk.missing.join(", ")}: print those from OrderStream.` : "";
       setSel(new Set());
       const tr = res.boxes.map((b) => b.tracking).join(", ");
@@ -610,7 +613,7 @@ export default function OrderStream() {
       const d = new Date(b.oldest);
       const stamp = b.key;
       const pk = await packetPdf(supabase, boxes, `Zales dropship print packet ${stamp}.pdf`);
-      logPrint("batch_reprint", { pos: boxes.flatMap((x) => x.pos), trackings: boxes.map((x) => x.tracking), pages: pk.pages, note: `batch ${b.key}` });
+      logPrint("batch_reprint", { packet: pk, pos: boxes.flatMap((x) => x.pos), trackings: boxes.map((x) => x.tracking), pages: pk.pages, note: `batch ${b.key}` });
       if (pk.missing.length) setNote({ kind: "err", text: `Packing slip not found for PO ${pk.missing.join(", ")}.` });
     } catch (e) {
       setNote({ kind: "err", text: e.message });
@@ -630,7 +633,7 @@ export default function OrderStream() {
       if (gone.length) throw new Error(`No labeled order found for PO ${gone.join(", ")}.`);
       const boxes = await boxesFromStored(supabase, jobs);
       const pk = await packetPdf(supabase, boxes, `Zales dropship print packet (${jobs.length} POs).pdf`);
-      logPrint("po_list_packet", { pos: boxes.flatMap((x) => x.pos), trackings: boxes.map((x) => x.tracking), pages: pk.pages });
+      logPrint("po_list_packet", { packet: pk, pos: boxes.flatMap((x) => x.pos), trackings: boxes.map((x) => x.tracking), pages: pk.pages });
     } catch (e) {
       setNote({ kind: "err", text: e.message });
     } finally {
@@ -643,7 +646,7 @@ export default function OrderStream() {
     try {
       const boxes = await boxesFromStored(supabase, [r]);
       const pk = await packetPdf(supabase, boxes, `OrderStream PO ${r.po_number} print packet.pdf`);
-      logPrint("order_reprint", { pos: [r.po_number], trackings: [r.tracking], pages: pk.pages });
+      logPrint("order_reprint", { packet: pk, pos: [r.po_number], trackings: [r.tracking], pages: pk.pages });
       await markPrinted(boxes.flatMap((b) => b.jobs));
       if (pk.missing.length) setNote({ kind: "err", text: `Packing slip not found for PO ${pk.missing.join(", ")}.` });
     } catch (e) {

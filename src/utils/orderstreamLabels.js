@@ -383,6 +383,9 @@ async function slipPageJpeg(bytes, pageIndex, cache) {
 }
 
 export async function packetPdf(supabase, boxes, filename = "Zales dropship print packet.pdf") {
+  // One sheet per label, never two: drop any box whose tracking number is already in the packet.
+  const seen = new Set();
+  boxes = boxes.filter((b) => !b.tracking || (seen.has(b.tracking) ? false : (seen.add(b.tracking), true)));
   const { doc, boxes: used } = await buildPackSheet(boxes);
   const { PDFDocument } = await import("pdf-lib");
   const out = await PDFDocument.create();
@@ -408,14 +411,36 @@ export async function packetPdf(supabase, boxes, filename = "Zales dropship prin
     }
   }
   for (const d of pdfCache.values()) d.destroy?.();
-  const blob = new Blob([await out.save()], { type: "application/pdf" });
+  const expected = used.length + allPos.length; // 1 pack sheet per box + 1 slip per PO
+  if (out.getPageCount() !== expected) throw new Error(`Packet not printed: built ${out.getPageCount()} pages, expected ${expected} (${used.length} sheets + ${allPos.length} slips).`);
+  const bytes = await out.save();
+  const blob = new Blob([bytes], { type: "application/pdf" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
-  return { pages: out.getPageCount(), missing };
+  return { pages: out.getPageCount(), expected, missing, bytes, filename, pos: allPos, trackings: used.map((b) => b.tracking).filter(Boolean) };
+}
+
+// Save the finished packet (exact bytes that were downloaded) to dropship_packets. Best-effort: returns the id or null.
+export async function savePacket(supabase, action, pk) {
+  try {
+    let bin = "";
+    const u8 = pk.bytes instanceof Uint8Array ? pk.bytes : new Uint8Array(pk.bytes);
+    for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    const { data: u } = await supabase.auth.getUser();
+    const { data, error } = await supabase.from("dropship_packets").insert({
+      user_email: u?.user?.email ?? null, action, filename: pk.filename, pos: pk.pos, trackings: pk.trackings,
+      pages: pk.pages, expected_pages: pk.expected, pdf_b64: btoa(bin),
+    }).select("id").single();
+    if (error) throw error;
+    return data.id;
+  } catch (e) {
+    console.warn("packet not saved:", e?.message || e);
+    return null;
+  }
 }
 
 // One PO's Signet packing slip page, pulled out of the stored OrderStream files (for reprints). Looks further back than a packet does.
