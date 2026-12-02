@@ -21,6 +21,7 @@ import {
   stripModel,
   vendorLabelFor,
 } from "./labelOrderUtils";
+import { fetchAll } from "./fetchAll";
 
 const LIVE_STATUSES = ["ACKNOWLEDGED", "MODIFIED", "NEW"];
 const CHUNK = 150; // stay well under PostgREST's URL/`.in()` practical limit
@@ -47,24 +48,26 @@ export async function computeSoCoverage(supabase, poNumbers) {
   const result = new Map();
   if (!supabase || pos.length === 0) return result;
 
-  const [vendRes, aliasRes, sampRes, siRes] = await Promise.all([
-    supabase.from("vendors").select("id, name"),
-    supabase.from("model_aliases").select("alias, vendor_id"),
-    supabase.from("samples").select("styleNumber, starting_info_id"),
-    supabase.from("starting_info").select("id, vendor"),
+  // Paged (fetchAll): these tables outgrow PostgREST's 1000-row cap, and a
+  // truncated samples/aliases read silently turns covered lines into "unassigned".
+  const [vendRows, aliasRows, sampRows, siRows] = await Promise.all([
+    fetchAll(() => supabase.from("vendors").select("id, name").order("id")),
+    fetchAll(() => supabase.from("model_aliases").select("alias, vendor_id").order("alias")),
+    fetchAll(() =>
+      supabase.from("samples").select("styleNumber, starting_info_id").order("id")
+    ),
+    fetchAll(() => supabase.from("starting_info").select("id, vendor").order("id")),
   ]);
-  const err = vendRes.error || aliasRes.error || sampRes.error || siRes.error;
-  if (err) throw err;
 
   const vendorsById = {};
-  for (const v of vendRes.data || []) vendorsById[v.id] = v;
+  for (const v of vendRows) vendorsById[v.id] = v;
   const aliasMap = {};
-  for (const a of aliasRes.data || []) aliasMap[normalizeModel(a.alias)] = a.vendor_id;
+  for (const a of aliasRows) aliasMap[normalizeModel(a.alias)] = a.vendor_id;
   const siVendor = {};
-  for (const si of siRes.data || []) siVendor[si.id] = si.vendor;
+  for (const si of siRows) siVendor[si.id] = si.vendor;
   const exactMap = {};
   const strippedMap = {};
-  for (const s of sampRes.data || []) {
+  for (const s of sampRows) {
     if (!s.styleNumber || !s.starting_info_id) continue;
     const vId = siVendor[s.starting_info_id];
     if (!vId) continue;
@@ -81,28 +84,31 @@ export async function computeSoCoverage(supabase, poNumbers) {
   const lineRows = [];
   const shipRows = [];
   for (const batch of chunk(pos, CHUNK)) {
-    const [linesRes, shipRes] = await Promise.all([
-      supabase
-        .from("signet_pos")
-        .select("po_number, sku, model, description, order_qty, shipped_qty, order_status, scraped_at")
-        .in("po_number", batch)
-        .limit(50000),
-      supabase
-        .from("shipments")
-        .select("signet_po_number, vendor_po, vendor")
-        .in("signet_po_number", batch)
-        .is("deleted_at", null),
+    const [lines_, ships_] = await Promise.all([
+      fetchAll(() =>
+        supabase
+          .from("signet_pos")
+          .select("po_number, sku, model, description, order_qty, shipped_qty, order_status, scraped_at")
+          .in("po_number", batch)
+          .order("id", { ascending: true })
+      ),
+      fetchAll(() =>
+        supabase
+          .from("shipments")
+          .select("signet_po_number, vendor_po, vendor")
+          .in("signet_po_number", batch)
+          .is("deleted_at", null)
+          .order("id", { ascending: true })
+      ),
     ]);
-    if (linesRes.error) throw linesRes.error;
-    if (shipRes.error) throw shipRes.error;
-    lineRows.push(...(linesRes.data || []));
-    shipRows.push(...(shipRes.data || []));
+    lineRows.push(...lines_);
+    shipRows.push(...ships_);
   }
 
   // Dedupe to the newest scrape per (po_number, sku) — a PO gets re-scraped
   // repeatedly and only the latest snapshot is real.
   const seen = new Set();
-  const lines = [];
+  const linesByPo = new Map(); // trimmed po_number -> deduped live-or-not lines
   const sorted = [...lineRows].sort(
     (a, b) => new Date(b.scraped_at || 0) - new Date(a.scraped_at || 0)
   );
@@ -110,7 +116,9 @@ export async function computeSoCoverage(supabase, poNumbers) {
     const key = `${l.po_number}::${l.sku}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    lines.push(l);
+    const pk = String(l.po_number).trim();
+    if (!linesByPo.has(pk)) linesByPo.set(pk, []);
+    linesByPo.get(pk).push(l);
   }
 
   const soVendorsByPo = {};
@@ -125,8 +133,8 @@ export async function computeSoCoverage(supabase, poNumbers) {
   const ctx = { aliasMap, exactMap, strippedMap, soVendorsByPo, vendorsById };
 
   for (const po of pos) {
-    const poLines = lines.filter(
-      (l) => String(l.po_number).trim() === po && LIVE_STATUSES.includes(l.order_status)
+    const poLines = (linesByPo.get(po) || []).filter((l) =>
+      LIVE_STATUSES.includes(l.order_status)
     );
     if (poLines.length === 0) continue; // nothing scraped for this PO yet — not our call to flag
     const attributed = poLines.map((l) => attributeLine(l, ctx));

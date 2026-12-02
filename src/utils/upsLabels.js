@@ -27,12 +27,12 @@ export function loadJsPdf() {
   return jsPdfPromise;
 }
 
-export async function createUpsLabels(supabase, { boxes, service = "02", test = false, shipToPreset = "zales", attention, customerShipTo, signature }) {
+export async function createUpsLabels(supabase, { boxes, service = "02", test = false, shipToPreset = "zales", attention, customerShipTo, signature, idempotencyKey }) {
   await loadJsPdf(); // fail before UPS, never after
   const release = holdReload(); // don't let a reload eat the tracking numbers
   try {
     const { data, error } = await supabase.functions.invoke("ups-ship", {
-      body: { action: "create", boxes, service, test, shipToPreset, ...(attention ? { attention } : {}), ...(customerShipTo ? { customerShipTo } : {}), ...(signature ? { signature: true } : {}) },
+      body: { action: "create", boxes, service, test, shipToPreset, ...(attention ? { attention } : {}), ...(customerShipTo ? { customerShipTo } : {}), ...(signature ? { signature: true } : {}), ...(idempotencyKey && !test ? { idempotencyKey } : {}) },
     });
     if (error) throw new Error(error.message || "ups-ship failed");
     if (data?.error) throw new Error(data.error);
@@ -54,7 +54,15 @@ export async function createSampleLabel(supabase, buyer) {
     attention: buyer,
   });
   const safe = String(buyer).replace(/[^\w -]/g, "").trim() || "buyer";
-  await labelsPdf(res.packages, `UPS sample label ${safe}.pdf`);
+  try {
+    await labelsPdf(res.packages, `UPS sample label ${safe}.pdf`);
+  } catch (e) {
+    // The label is already bought and stored: say so, with the numbers, instead of losing them.
+    const trk = (res.packages || []).map((p) => p.tracking).filter(Boolean).join(", ");
+    const err = new Error(`The sample label WAS created (tracking ${trk}, shipment ${res.shipmentId}) but the PDF failed: ${e?.message || e}. Reprint it from the stored labels or void it; do not create another.`);
+    err.result = res;
+    throw err;
+  }
   return res;
 }
 

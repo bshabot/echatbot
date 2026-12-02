@@ -30,6 +30,8 @@ import sharp from "sharp";
 const QA_TOOL_BASE = "https://w0ilpcdyd6.execute-api.us-east-2.amazonaws.com/prod";
 const SSP_API_BASE = "https://api.skumanager.cloud.jewels.com";
 const MIN_IMAGE_DIMENSION_PX = 1000;
+const SOURCE_FETCH_TIMEOUT_MS = 20000;
+const MAX_SOURCE_BYTES = 25 * 1024 * 1024;
 
 // The QA tool (an AWS API Gateway) rejected a plain server-to-server POST
 // with {"message":"Unauthorized"} even though the captured HAR shows no
@@ -38,20 +40,7 @@ const MIN_IMAGE_DIMENSION_PX = 1000;
 // matching the real browser call fixed it). Sent on every request in this
 // pipeline, including the SSP API and both S3 PUTs, since the captured HAR
 // shows the browser sending the identical set everywhere.
-const BROWSER_LIKE_HEADERS = {
-  accept: "application/json, text/plain, */*",
-  "accept-language": "en-US,en;q=0.9",
-  origin: "https://skumanager.cloud.jewels.com",
-  referer: "https://skumanager.cloud.jewels.com/",
-  "user-agent":
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
-  "sec-ch-ua": '"Not=A?Brand";v="99", "Google Chrome";v="151", "Chromium";v="151"',
-  "sec-ch-ua-mobile": "?0",
-  "sec-ch-ua-platform": '"Windows"',
-  "sec-fetch-dest": "empty",
-  "sec-fetch-mode": "cors",
-  "sec-fetch-site": "cross-site",
-};
+const BROWSER_LIKE_HEADERS = SSP_BROWSER_HEADERS;
 
 function contentTypeFor(filename) {
   const ext = (filename.split(".").pop() || "").toLowerCase();
@@ -61,6 +50,7 @@ function contentTypeFor(filename) {
 }
 
 import { requireStaff, notSignedIn } from "../lib/staffAuth.mjs";
+import { SSP_BROWSER_HEADERS } from "../lib/browserHeaders.mjs";
 
 // Only our own image hosts may be fetched (stops the function being used as an open
 // proxy / internal-network scanner). Extra hosts: SSP_IMAGE_HOSTS env, comma separated.
@@ -115,9 +105,32 @@ export default async (req) => {
     const contentType = contentTypeFor(filename);
 
     // 1) fetch the source bytes (e.g. from R2)
-    const srcRes = await fetch(sourceUrl, { redirect: "manual" });
-    if (!srcRes.ok) throw new Error(`Could not fetch source image (${srcRes.status})`);
-    let bytes = await srcRes.arrayBuffer();
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), SOURCE_FETCH_TIMEOUT_MS);
+    let bytes;
+    try {
+      const srcRes = await fetch(sourceUrl, { redirect: "manual", signal: ac.signal });
+      if (!srcRes.ok) throw new Error(`Could not fetch source image (${srcRes.status})`);
+      const srcType = (srcRes.headers.get("content-type") || "").toLowerCase();
+      if (!srcType.startsWith("image/")) throw new Error(`Source is not an image (${srcType || "no content-type"})`);
+      const declared = Number(srcRes.headers.get("content-length") || 0);
+      if (declared > MAX_SOURCE_BYTES) throw new Error("Source image is too large");
+      // Stream with a running cap so a missing/lying content-length can't exhaust memory.
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of srcRes.body) {
+        total += chunk.byteLength;
+        if (total > MAX_SOURCE_BYTES) throw new Error("Source image is too large");
+        chunks.push(chunk);
+      }
+      const buf = Buffer.concat(chunks);
+      bytes = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    } catch (e) {
+      if (e?.name === "AbortError") throw new Error("Timed out fetching source image");
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
 
     // 1.5) upscale if either dimension is under SSP's real minimum. Scale
     // uniformly by whichever axis needs it more, so BOTH end up >=1000px
@@ -202,7 +215,7 @@ export default async (req) => {
     // instead, so the path we reference is the path that actually has
     // the bytes.
     const ext = (filename.match(/\.[^.]+$/) || [".jpg"])[0];
-    const imageKey = `sspImages/${sspCode || "NEW"}_${Date.now()}${ext}`;
+    const imageKey = `sspImages/${String(sspCode || "NEW").replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 40) || "NEW"}_${Date.now()}${ext}`;
     const genRes = await fetch(`${SSP_API_BASE}/v1/ssp/presigned-url/generateUrl`, {
       method: "POST",
       headers: {
@@ -255,17 +268,6 @@ export default async (req) => {
         isPrimary: !!isPrimary,
         qaStatus: result.validationStatus === "success" ? "pass" : "fail",
         QADetailedResponse: result.validationDescription || "",
-      },
-      // TEMP DEBUG (2026-08-31) — not sent to SSP, sspStageImage only reads
-      // `data`. Remove once the NoSuchKey-after-fix report on S189443 is
-      // root-caused: need to see whether generateUrl's real pathname ever
-      // disagrees with our guessed `imageKey`, or whether the SSP bucket
-      // PUT is succeeding against a key that 404s moments later.
-      debug: {
-        guessedKey: imageKey,
-        presignedPutUrl: genJson.data,
-        realImageKey,
-        keysMatched: imageKey === realImageKey,
       },
     });
   } catch (e) {

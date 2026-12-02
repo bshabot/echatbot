@@ -21,8 +21,8 @@ import {
   reconcilePO,
   buildSkuMap,
   groupComponents,
-  detectTariff,
 } from '../src/utils/reconcilePOLines.js';
+import { detectTariffsForParsedPOs } from '../src/utils/poTariffDetection.js';
 
 let pass = 0;
 let fail = 0;
@@ -116,8 +116,17 @@ ok(backEngineerMetalRate(lines[0], skus[0], [comps[0]], { tariffPct: 0, upcharge
 // paid / unitCost is a pure tariff ratio with no metal noise, so a brass-only
 // PO detects its own adder. PO 169585 is stored at 0% and is really 10%.
 const brassOnly = [lines[0]];
-ok(detectTariff({ tariff_percent: 0 }, brassOnly, buildSkuMap(skus), groupComponents(comps), null) === 10,
-   'a brass-only PO detects its 10% adder (169585 was stored as 0%)');
+// Tariff detection was retired (the tariff now rides inside the SSP duty rate), so
+// detectTariffsForParsedPOs always reports 0 and a brass-only PO must not produce a lock.
+const parsedPo = { poNumber: '169585', poDate: '2026-01-15', lines: brassOnly };
+detectTariffsForParsedPOs([parsedPo], {
+  sspBySku: new Map(skus.map((s) => [String(s.sku_number), s])),
+  componentsBySsp: groupComponents(comps),
+  publishedLockByDate: new Map(),
+});
+ok(parsedPo.detectedTariff === 0, 'detected tariff is always 0 now (it is inside the duty rate)');
+ok(parsedPo.detectedLock.silver == null && parsedPo.detectedLock.gold == null,
+   'a brass-only PO casts no metal-lock vote');
 
 // --- rebill ----------------------------------------------------------------
 ok(near(rebillFromActualPrice(lines[0], skus[0], [comps[0]], {
@@ -131,10 +140,15 @@ const r = reconcilePO(
   lines,
   buildSkuMap(skus),
   groupComponents(comps),
-  10,
-  { silver_lock: 66.84, gold_lock: 4084.2 }
+  { silver_lock: 66.84, gold_lock: 4084.2 } // reconcilePO no longer takes a tariff argument
 );
-ok(r.rows.every((x) => x.reconcile === true), 'every line reconciles at the PO tariff');
+// reconcilePO no longer models a tariff: fixed-no-metal-lock (brass) lines are skipped
+// (predicted/reconcile null: nothing to reconcile), while the metal-locked control
+// must still reconcile, and no line may be flagged as a mismatch.
+ok(r.rows.every((x) => x.reconcile !== false), 'no line is flagged as a mismatch');
+ok(r.rows.filter((x) => isFixedNoMetalLock(x.sku)).every((x) => x.predicted === null && x.reconcile === null),
+   'brass lines are skipped, not reconciled');
+ok(r.rows.find((x) => x.sku.sku_number === '20608774').reconcile === true, 'silver control still reconciles');
 
 // --- sets: the model must anchor on the SUMMED piece cost ------------------
 // discount_piece_cost_subtotal is item 1 only. On CZSET-130 (S77308) that is

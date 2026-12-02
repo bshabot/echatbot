@@ -24,7 +24,7 @@
 // v12 (11/2/26): hardening per ZALES_LABELS_SPEC.md —
 //   1. a real signed-in user is required (supa.auth.getUser on the request JWT);
 //      the public anon key no longer works. Optional allow-list: secret
-//      UPS_SHIP_ALLOWED_EMAILS (comma separated); unset = any signed-in user.
+//      UPS_SHIP_ALLOWED_EMAILS (comma separated) or JWT app_metadata.role staff/admin; fails closed.
 //   2. zales_customer inputs are validated server side: weight, all three
 //      dimensions, PO and a complete address are required (never defaulted),
 //      service only 03/13/01, no declared value, no signature options,
@@ -150,16 +150,32 @@ const PRESETS: Record<string, any> = {
 // ── v12: who may call this ──────────────────────────────────────────────────
 // verify_jwt lets the public anon key through, and that key ships in the PLM
 // front end. Require a real signed-in user instead.
+// Staff check: env allow-list (+ STAFF_ADMIN_EMAILS), JWT app_metadata.role, or a row in public.staff_access.
+// Fail closed: a lookup error denies and is logged. Result cached per email for 5s.
+const staffCache = new Map<string, { ok: boolean; at: number }>();
+async function isStaff(user: any, envName: string): Promise<boolean> {
+  const email = String(user?.email || "").trim().toLowerCase();
+  if (!email) return false;
+  const role = String(user?.app_metadata?.role || "").toLowerCase();
+  if (role === "staff" || role === "admin") return true;
+  if (!(user?.email_confirmed_at || user?.confirmed_at)) return false; // email/table/env paths need a confirmed email
+  const list = (name: string) => (Deno.env.get(name) || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if ([...list(envName), ...list("STAFF_ADMIN_EMAILS")].includes(email)) return true;
+  const hit = staffCache.get(email);
+  if (hit && Date.now() - hit.at < 5_000) return hit.ok;
+  const { data, error } = await supa.from("staff_access").select("email").eq("email", email).maybeSingle();
+  if (error) { console.error("staff_access lookup failed:", error.message); return false; }
+  const ok = !!data;
+  staffCache.set(email, { ok, at: Date.now() });
+  return ok;
+}
+
 async function requireUser(req: Request) {
   const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!token) throw new HttpError(401, "sign in required");
   const { data, error } = await supa.auth.getUser(token);
   if (error || !data?.user) throw new HttpError(401, "sign in required (the public anon key is not accepted)");
-  const allowed = (Deno.env.get("UPS_SHIP_ALLOWED_EMAILS") || "")
-    .split(",")
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  if (allowed.length && !allowed.includes(String(data.user.email || "").toLowerCase())) {
+  if (!(await isStaff(data.user, "UPS_SHIP_ALLOWED_EMAILS"))) {
     throw new HttpError(403, "this account is not allowed to create labels");
   }
   return data.user;
@@ -216,12 +232,13 @@ async function assertNoLiveLabel(boxes: any[]) {
     for (const po of poListOf(b)) {
       const { data, error } = await supa
         .from("ups_labels")
-        .select("tracking")
-        .ilike("zales_po", `%${po}%`)
+        .select("tracking, zales_po")
+        .ilike("zales_po", `%${po}%`) // prefilter only; the exact PO match is below
         .is("voided_at", null)
-        .limit(1);
+        .limit(200);
       if (error) throw new Error("duplicate check failed: " + error.message);
-      if (data?.length) throw new Error(`PO ${po} already has a live label (${data[0].tracking}). Void it first if this is a redo.`);
+      const hit = (data || []).find((r: any) => String(r.zales_po ?? "").split(/[,\s]+/).filter(Boolean).some((x: string) => x.toLowerCase() === po.toLowerCase()));
+      if (hit) throw new Error(`PO ${po} already has a live label (${hit.tracking}). Void it first if this is a redo.`);
     }
   }
 }
@@ -294,12 +311,35 @@ async function createShipment(body: any) {
   const shipFrom = SHIP_FROM;
   const boxes: any[] = Array.isArray(body.boxes) ? body.boxes : [];
   if (boxes.length === 0) throw new Error("no boxes");
+  // Idempotency: a retry with the same key returns the labels already bought instead of buying again.
+  const idemKey = !test && typeof body.idempotencyKey === "string" && body.idempotencyKey.trim() ? body.idempotencyKey.trim().slice(0, 200) : "";
+  const keyOf = (n: unknown) => `${idemKey}#${n}`;
+  if (idemKey) {
+    const { data: prior, error: pe } = await supa
+      .from("ups_labels")
+      .select("tracking, shipment_ups_id, box_number, zales_po, invoice_number, label_b64")
+      .in("idempotency_key", boxes.map((b: any, i: number) => keyOf(b?.boxNumber ?? i + 1)))
+      .is("voided_at", null);
+    if (pe) throw new Error("idempotency check failed: " + pe.message);
+    if (prior?.length) {
+      if (prior.length !== boxes.length) throw new Error("some of these boxes were already labeled under this key; check the stored labels before retrying");
+      return {
+        test, shipmentId: prior[0].shipment_ups_id, service: String(body.service || (preset.customer ? "03" : "02")),
+        signature: body.signature === true && presetName === "zales_customer",
+        packages: prior.map((r: any) => ({ boxNumber: r.box_number, zalesPo: r.zales_po, vendorPo: null, orderNo: null, invoiceNumber: r.invoice_number, tracking: r.tracking, labelB64: r.label_b64 })),
+        charges: null, reused: true,
+      };
+    }
+  }
   if (boxes.length > 20) throw new Error("UPS caps one shipment at 20 packages — split the batch");
   const service = String(body.service || (preset.customer ? "03" : "02"));
   // signature: presets decide the default, body.noSignature can force it off.
   const noSignature = body.signature === true && presetName === "zales_customer" ? false : (body.noSignature === true ? true : !!preset.noSignature);
 
   for (const b of boxes) {
+    if (!(Number(b.weightLbs) > 0) || !(Number(b.dims?.l) > 0 && Number(b.dims?.w) > 0 && Number(b.dims?.h) > 0)) {
+      console.warn(`ups-ship: box ${b.boxNumber} has no weight/dimensions for preset ${presetName}; using defaults (20 lb, 12x12x8)`);
+    }
     const w = num(b.weightLbs, 20);
     if (w > 70) throw new Error(`box ${b.boxNumber}: ${w} lbs — Signet caps UPS parcels at 70 lbs (palletize via freight instead)`);
     const [L, W, H] = [num(b.dims?.l, 12), num(b.dims?.w, 12), num(b.dims?.h, 8)].sort((a, z) => z - a);
@@ -388,14 +428,30 @@ async function createShipment(body: any) {
         tracking: p.tracking,
         shipment_ups_id: shipmentId,
         box_number: p.boxNumber,
+        ...(idemKey ? { idempotency_key: keyOf(p.boxNumber) } : {}),
         zales_po: p.zalesPo,
         invoice_number: p.invoiceNumber,
         label_b64: p.labelB64,
         format: "GIF",
       }));
     if (rows.length) {
-      const { error } = await supa.from("ups_labels").upsert(rows, { onConflict: "tracking" });
-      if (error) throw new Error("label store: " + error.message);
+      // UPS already created and billed the label: retry the save, and if it still fails void the shipment so nothing is orphaned.
+      let saveErr = "";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { error } = await supa.from("ups_labels").upsert(rows, { onConflict: "tracking" });
+        if (!error) { saveErr = ""; break; }
+        saveErr = error.message;
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+      }
+      if (saveErr) {
+        console.error("ups-ship: label store failed after retries:", saveErr);
+        let voided = false;
+        try { await upsVoid(String(shipmentId), false); voided = true; } catch (ve) { console.error("ups-ship: auto-void failed:", (ve as Error).message); }
+        const trk = packages.map((p: any) => p.tracking).filter(Boolean).join(", ");
+        throw new Error(voided
+          ? "The label was created at UPS but could not be saved, so it was voided automatically. Nothing to keep; try again."
+          : `The label was created at UPS (shipment ${shipmentId}, tracking ${trk}) but could not be saved, and the automatic void failed. Void it in the UPS portal.`);
+      }
     }
   }
   // Check what UPS actually issued against what we asked for. The service code is embedded in a 1Z tracking number (chars 9-10).
@@ -417,9 +473,19 @@ async function createShipment(body: any) {
 
 async function voidShipment(body: any) {
   const test = body.test === true;
-  const base = test ? CIE : PROD;
   const id = String(body.shipmentId || "").trim().toUpperCase();
   if (!/^1Z[A-Z0-9]{16}$/.test(id)) throw new Error("shipmentId must be the 1Z shipment id");
+  if (!test) {
+    // Only shipments this system created (present in ups_labels) may be voided.
+    const { data: known, error: ke } = await supa.from("ups_labels").select("tracking").eq("shipment_ups_id", id).limit(1);
+    if (ke) throw new Error("void check failed: " + ke.message);
+    if (!known?.length) throw new Error("that shipment id is not one of our stored labels; refusing to void it");
+  }
+  return await upsVoid(id, test);
+}
+
+async function upsVoid(id: string, test: boolean) {
+  const base = test ? CIE : PROD;
   const token = await getToken(base);
   const r = await fetch(`${base}/api/shipments/v1/void/cancel/${id}`, {
     method: "DELETE",

@@ -87,7 +87,8 @@ ok(Ld.elements.some((e) => e.face === 'strip' && e.text === 'G941HE-10Y'), 'dirt
 
 // ---- ZPL ----
 const zpl = buildTagFromSample(row, { dpi: 300, backRotation: true, vendorsById });
-ok(zpl.startsWith('^XA') && zpl.endsWith('^XZ'), 'wrapped ^XA..^XZ');
+// The emitter prefixes ~JSB (backfeed before printing) ahead of ^XA by design.
+ok(zpl.startsWith('~JSB^XA') && zpl.endsWith('^XZ'), 'wrapped ~JSB^XA..^XZ');
 ok(zpl.includes('^PW1050'), 'print width full label (1050)');
 ok(zpl.includes('^LL188'), 'label length 188');
 ok(zpl.includes('^MNM') && zpl.includes('^MTT'), 'mark sensing + thermal transfer');

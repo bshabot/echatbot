@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search, PackageCheck, Inbox, Tag, Printer, RotateCcw, Ban, Pause, Play, AlertTriangle, CloudDownload, FileText, Calendar, ChevronLeft, ChevronRight } from "lucide-react";
 import { useSupabase } from "../components/SupaBaseProvider";
 import { useAlert } from "../components/Alerts/AlertContext";
@@ -6,6 +6,7 @@ import { trackQbProcess } from "../utils/qbSyncStatus";
 import { useQbSyncJobStore } from "../store/QbSyncJobStore";
 import usePersistedState from "../Hooks/usePersistedState";
 import { fetchUpsStatuses, refreshUpsTracking, upsChipMeta } from "../utils/upsStatus";
+import { fetchAll } from "../utils/fetchAll";
 import { createOrderLabels, sandboxCheck, boxesFromStored, packSheetPdf, packetPdf, packingSlipPdf, planBoxes, mergeKey, SERVICES, savePacket } from "../utils/orderstreamLabels";
 
 // OrderStream: Signet dropship orders synced from CommerceHub OrderStream by the
@@ -246,29 +247,46 @@ export default function OrderStream() {
   const toggleOpen = (id) => setOpen((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const [paused, setPaused] = useState(true); // dropship_settings.paused: the runner on Brian's box obeys this
 
+  // Latest-wins counter: a slow 30s poll must not overwrite a fresher manual
+  // reload, and nothing lands after unmount.
+  const loadSeq = useRef(0);
+  const loadedOnce = useRef(false);
+  useEffect(() => () => { loadSeq.current = -1; }, []);
   const load = useCallback(async () => {
-    setLoading(true);
+    if (loadSeq.current < 0) loadSeq.current = 0; // StrictMode re-mount
+    const seq = ++loadSeq.current;
+    const stale = () => seq !== loadSeq.current;
+    // Spinner only on the first load — the 30s poll refreshes in place, no flash.
+    if (!loadedOnce.current) setLoading(true);
     setErr("");
-    const { data, error } = await supabase
-      .from("dropship_jobs")
-      .select("*")
-      .order("first_seen_at", { ascending: false })
-      .limit(1000);
-    if (error) setErr(error.message);
-    else {
+    try {
+      // Paged: PostgREST caps one response at 1000 rows no matter the .limit().
+      const data = await fetchAll(() => supabase
+        .from("dropship_jobs")
+        .select("*")
+        .order("first_seen_at", { ascending: false })
+        .order("id", { ascending: false }));
+      if (stale()) return;
       // QuickBooks posting status (view qb_invoice_status) merged onto each job by invoice number.
-      const { data: qb } = await supabase.from("qb_invoice_status").select("invoice_number, status, last_error, attempts").limit(2000);
-      const m = new Map((qb ?? []).map((q) => [q.invoice_number, q]));
+      const qbP = fetchAll(() => supabase.from("qb_invoice_status").select("invoice_number, status, last_error, attempts").order("invoice_number")).catch(() => []);
       // What UPS itself says about each label (service + signature), for the Ship method column.
       const trks = [...new Set((data ?? []).map((r) => r.tracking).filter(Boolean))];
       const upsMap = new Map();
-      for (let i = 0; i < trks.length; i += 100) {
-        const { data: u } = await supabase.from("ups_tracking_status").select("tracking, raw").in("tracking", trks.slice(i, i + 100));
-        for (const x of u ?? []) upsMap.set(x.tracking, x.raw);
-      }
+      const chunks = [];
+      for (let i = 0; i < trks.length; i += 100) chunks.push(trks.slice(i, i + 100));
+      const [qb, upsChunks] = await Promise.all([
+        qbP,
+        Promise.all(chunks.map((c) => supabase.from("ups_tracking_status").select("tracking, raw").in("tracking", c))),
+      ]);
+      if (stale()) return;
+      for (const { data: u } of upsChunks) for (const x of u ?? []) upsMap.set(x.tracking, x.raw);
+      const m = new Map((qb ?? []).map((q) => [q.invoice_number, q]));
       setRows((data ?? []).map((r0) => { const raw = upsMap.get(r0.tracking); const r = raw ? { ...r0, ups_service: raw.service?.description ?? null, ups_sig: (raw.additionalServices || []).some((a) => /SIGNATURE/i.test(a)) } : r0; return r; }).map((r) => (r.invoice_number && m.has(r.invoice_number) ? { ...r, qb_status: m.get(r.invoice_number).status, qb_error: m.get(r.invoice_number).last_error, qb_attempts: m.get(r.invoice_number).attempts } : r)));
+      loadedOnce.current = true;
+    } catch (e) {
+      if (!stale()) setErr(e?.message || String(e));
     }
-    setLoading(false);
+    if (!stale()) setLoading(false);
   }, [supabase]);
 
   useEffect(() => {

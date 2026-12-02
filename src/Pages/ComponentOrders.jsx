@@ -16,6 +16,7 @@ import { useSupabase } from "../components/SupaBaseProvider";
 import { useMessage } from "../components/Messages/MessageContext";
 import { useAlert } from "../components/Alerts/AlertContext";
 import Loading from "../components/Loading";
+import { fetchAll as fetchAllPaged } from "../utils/fetchAll";
 import { createPurchaseOrder, QbError } from "../utils/qbClient";
 import {
   attributeLine,
@@ -66,43 +67,76 @@ export default function ComponentOrders() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [generatedFor]);
 
-  const fetchAll = async () => {
+  const loadAll = async () => {
     setLoading(true);
     try {
-      const [posRes, shipRes, vendRes, aliasRes, sampRes, siRes, specRes, itemRes, ordRes] =
+      // Paged: PostgREST caps one response at 1000 rows, which would silently
+      // truncate samples / signet_pos_latest. Each reader throws on error.
+      const [posData, shipData, vendData, aliasData, sampData, siData, specData, itemData, ordData] =
         await Promise.all([
-          supabase
-            .from("signet_pos_latest")
-            .select("po_number, sku, model, order_qty, order_status, order_date")
-            .in("order_status", LIVE_STATUSES)
-            .order("order_date", { ascending: false }),
-          supabase
-            .from("shipments")
-            .select("signet_po_number, vendor_po, vendor")
-            .is("deleted_at", null),
-          supabase.from("vendors").select("id, name, supplies_own_components"),
-          supabase.from("model_aliases").select("alias, vendor_id"),
-          supabase
-            .from("samples")
-            .select("styleNumber, starting_info_id, back_type, back_type_quantity"),
-          supabase.from("starting_info").select("id, vendor"),
-          supabase
-            .from("component_specs")
-            .select("model, display_model, sb, scb, chain, gp_sb, back_note, source"),
-          supabase
-            .from("component_items")
-            .select("component, item_code, description, unit_cost, supplier, sort_order"),
-          supabase
-            .from("component_orders")
-            .select(
-              "po_number, sku, model, qty, sb, scb, chain, gp_sb, batch_id, batch_tag, vendor_label, ordered_at"
-            )
-            .order("ordered_at", { ascending: false }),
+          fetchAllPaged(() =>
+            supabase
+              .from("signet_pos_latest")
+              .select("po_number, sku, model, order_qty, order_status, order_date")
+              .in("order_status", LIVE_STATUSES)
+              .order("order_date", { ascending: false })
+              .order("po_number")
+              .order("sku")
+          ),
+          fetchAllPaged(() =>
+            supabase
+              .from("shipments")
+              .select("signet_po_number, vendor_po, vendor")
+              .is("deleted_at", null)
+              .order("id")
+          ),
+          fetchAllPaged(() =>
+            supabase.from("vendors").select("id, name, supplies_own_components").order("id")
+          ),
+          fetchAllPaged(() =>
+            supabase.from("model_aliases").select("alias, vendor_id").order("alias")
+          ),
+          fetchAllPaged(() =>
+            supabase
+              .from("samples")
+              .select("styleNumber, starting_info_id, back_type, back_type_quantity")
+              .order("id")
+          ),
+          fetchAllPaged(() => supabase.from("starting_info").select("id, vendor").order("id")),
+          fetchAllPaged(() =>
+            supabase
+              .from("component_specs")
+              .select("model, display_model, sb, scb, chain, gp_sb, back_note, source")
+              .order("model")
+          ),
+          fetchAllPaged(() =>
+            supabase
+              .from("component_items")
+              .select("component, item_code, description, unit_cost, supplier, sort_order")
+              .order("component")
+              .order("item_code")
+          ),
+          fetchAllPaged(() =>
+            supabase
+              .from("component_orders")
+              .select(
+                "po_number, sku, model, qty, sb, scb, chain, gp_sb, batch_id, batch_tag, vendor_label, ordered_at"
+              )
+              .order("ordered_at", { ascending: false })
+              .order("po_number")
+              .order("sku")
+              .order("batch_id")
+          ),
         ]);
-      const firstError =
-        posRes.error || shipRes.error || vendRes.error || aliasRes.error ||
-        sampRes.error || siRes.error || specRes.error || itemRes.error || ordRes.error;
-      if (firstError) throw firstError;
+      const posRes = { data: posData };
+      const shipRes = { data: shipData };
+      const vendRes = { data: vendData };
+      const aliasRes = { data: aliasData };
+      const sampRes = { data: sampData };
+      const siRes = { data: siData };
+      const specRes = { data: specData };
+      const itemRes = { data: itemData };
+      const ordRes = { data: ordData };
 
       setLines(posRes.data || []);
 
@@ -159,7 +193,7 @@ export default function ComponentOrders() {
   };
 
   useEffect(() => {
-    if (supabase) fetchAll();
+    if (supabase) loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabase]);
 
@@ -477,7 +511,7 @@ export default function ComponentOrders() {
         if (error) throw error;
       }
       const scope = selectedGroups.map((g) => g.po);
-      if (specRows.length || aliasRows.length) await fetchAll();
+      if (specRows.length || aliasRows.length) await loadAll();
       setGeneratedFor(scope);
       setResult(null);
       // new order on screen — clear any "Created PO" state left over from a
@@ -546,7 +580,7 @@ export default function ComponentOrders() {
       setResult({ batches, skipped });
       setSelectedPos({});
       setGeneratedFor(null);
-      await fetchAll();
+      await loadAll();
       showMessage(`Marked ${allRows.length} lines as ordered`);
     } catch (e) {
       console.log("component order error", e);
@@ -601,12 +635,12 @@ export default function ComponentOrders() {
             if (restoreErr) showMessage("Could not restore the batch: " + restoreErr.message, { type: "error" });
             else {
               showMessage("Batch restored", { type: "success" });
-              fetchAll();
+              loadAll();
             }
           },
         },
       });
-      fetchAll();
+      loadAll();
     }
   };
 
@@ -641,7 +675,7 @@ export default function ComponentOrders() {
             />
             Hide fully ordered
           </label>
-          <button onClick={fetchAll} className="p-2 rounded hover:bg-gray-200" title="Refresh">
+          <button onClick={loadAll} className="p-2 rounded hover:bg-gray-200" title="Refresh">
             <RefreshCw className="w-4 h-4" />
           </button>
           {generatedFor ? (

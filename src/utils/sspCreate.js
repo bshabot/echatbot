@@ -25,6 +25,7 @@ import {
   sspSetCostingMethod,
   sspSetTethers,
   sspCreateItem,
+  sspGetItems,
   sspUpdateItem,
   sspAddMaterial,
   sspUpdateMaterial,
@@ -266,6 +267,11 @@ async function persistSspLink(supabase, sample, link) {
     if (error) throw error;
   } catch (e) {
     console.error("Failed to persist SSP link to sample row:", e);
+    // Don't swallow: without the saved link the next run can't find this
+    // product/item and would mint a duplicate.
+    throw new Error(
+      `Could not save the SSP link (${JSON.stringify(link)}) to the sample row: ${e?.message || e}`
+    );
   }
 }
 
@@ -278,6 +284,9 @@ export async function sendPreparedSspCreates(prepared, { settings, supabase, onP
   try {
     settings = await ensureFreshSspToken(settings, supabase);
   } catch (e) {
+    // A refreshed token that could not be saved means the old refresh token is
+    // spent: stop loudly (the message says how to recover) instead of carrying on.
+    if (e?.sspTokenNotSaved) throw e;
     console.error("SSP token refresh failed, continuing with existing token:", e);
   }
   const created = [];
@@ -285,6 +294,8 @@ export async function sendPreparedSspCreates(prepared, { settings, supabase, onP
   const list = prepared || [];
   // For a set: the SSP number minted by (or already on) the first member,
   // shared by every later member.
+  // Items already taken by an earlier member of this batch (same SSP number).
+  const claimedItemIds = new Set();
   let groupSspCode = list.find((p) => p.group?.sspCode)?.group.sspCode || null;
   for (let i = 0; i < list.length; i++) {
     const { label, payloads, warnings, sample, group } = list[i];
@@ -496,6 +507,28 @@ export async function sendPreparedSspCreates(prepared, { settings, supabase, onP
         }
       }
       currentStep = "item";
+      if (!itemId) {
+        // sspCreateItem always mints a NEW item, so look at what SSP already
+        // has first: a create whose response was lost (or whose link save
+        // failed) left an item behind that we must reuse, not duplicate.
+        const liveItems = await sspGetItems(settings, sspCode);
+        const wantDesc = s(payloads.item?.itemDescription).toLowerCase();
+        const matches = liveItems.filter(
+          (it) =>
+            it?.itemId != null &&
+            !claimedItemIds.has(it.itemId) &&
+            wantDesc &&
+            s(it.itemDescription).toLowerCase() === wantDesc
+        );
+        if (matches.length === 1) {
+          itemId = matches[0].itemId;
+          warnings.push(`Reusing existing item ${itemId} on ${sspCode} (same description) instead of creating a duplicate.`);
+        } else if (matches.length > 1) {
+          throw new Error(
+            `${sspCode} already has ${matches.length} items with this description (${matches.map((m) => m.itemId).join(", ")}) -- not creating another. Remove the extras in SKU Manager or link the right one.`
+          );
+        }
+      }
       const itemFreshlyCreated = !itemId;
       if (!itemId) {
         const createdItem = await sspCreateItem(settings, sspCode, payloads.item);
@@ -514,6 +547,7 @@ export async function sendPreparedSspCreates(prepared, { settings, supabase, onP
           itemId = updatedItem.itemId;
         }
       }
+      claimedItemIds.add(itemId);
       saveSspProgress(label, { sspCode, itemId });
       await persistSspLink(supabase, sample, { sspCode, itemId });
       reportStep("item", "success");

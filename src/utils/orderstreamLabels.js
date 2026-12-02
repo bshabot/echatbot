@@ -125,11 +125,13 @@ export async function findExistingLabels(supabase, pos) {
     const { data, error } = await supabase
       .from("ups_labels")
       .select("tracking, zales_po")
-      .ilike("zales_po", `%${po}%`)
+      .ilike("zales_po", `%${po}%`) // prefilter only; zales_po holds "8403049, 8403050", so compare each PO exactly below
       .is("voided_at", null)
-      .limit(1);
+      .limit(200);
     if (error) throw new Error("duplicate check failed: " + error.message);
-    if (data?.length) hits.push({ po, tracking: data[0].tracking });
+    const want = String(po).trim().toLowerCase();
+    const hit = (data || []).find((r) => String(r.zales_po ?? "").split(/[,\s]+/).filter(Boolean).some((x) => x.toLowerCase() === want));
+    if (hit) hits.push({ po, tracking: hit.tracking });
   }
   return hits;
 }
@@ -169,6 +171,8 @@ export async function sandboxCheck(supabase, plan, service = "03") {
   }
 }
 
+const CLAIM_TTL_MS = 15 * 60 * 1000;
+
 // Create labels for planned boxes.
 //   test:true  -> UPS sandbox, fake labels, nothing stored, jobs untouched
 //   test:false -> real labels; each job becomes "labeled" with its tracking number.
@@ -180,37 +184,94 @@ export async function createOrderLabels(supabase, plan, { test = true, service =
   const bad = (fresh || []).filter((r) => !["new", "error"].includes(r.status));
   if (bad.length) throw new Error(`Already processed: ${bad.map((b) => `${b.order_id} (${b.status})`).join(", ")}. Refresh the page.`);
 
+  // Live run: claim the jobs first (atomic compare-and-set on claim_token) so two clicks / two users cannot both buy labels.
+  // A claim older than CLAIM_TTL_MS is treated as abandoned (crashed tab) so a job can never stay stuck.
+  const ids = jobs.map((j) => j.order_id);
+  const token = test ? null : (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`);
+  const release = async () => {
+    if (!token) return;
+    await supabase.from("dropship_jobs").update({ claim_token: null, claimed_at: null }).eq("claim_token", token).in("order_id", ids);
+  };
   if (!test) {
-    const dupes = await findExistingLabels(supabase, plan.flatMap((p) => p.pos));
-    if (dupes.length) throw new Error(`Label already exists: ${dupes.map((d) => `PO ${d.po} (${d.tracking})`).join(", ")}`);
+    const stale = new Date(Date.now() - CLAIM_TTL_MS).toISOString();
+    const { data: got, error: ce } = await supabase
+      .from("dropship_jobs")
+      .update({ claim_token: token, claimed_at: new Date().toISOString() })
+      .in("order_id", ids)
+      .in("status", ["new", "error"])
+      .or(`claim_token.is.null,claimed_at.lt.${stale}`)
+      .select("order_id");
+    if (ce) { await release(); throw new Error("Could not claim the orders for labeling: " + ce.message); }
+    if ((got?.length ?? 0) !== new Set(ids).size) {
+      await release();
+      throw new Error("Another user or run is already labeling (or has changed) one of these orders. Refresh the page and check before trying again.");
+    }
   }
 
   const boxes = [];
   const jobUpdateErrors = [];
-  for (const [idx, box] of plan.entries()) {
-    const res = await createUpsLabels(supabase, {
-      boxes: [upsBox(box, idx)],
-      service: effService(box, service), // faster of (order request, page picker): an upgrade wins, never a downgrade
-      signature: !!box.signature,
-      test,
-      shipToPreset: "zales_customer",
-      customerShipTo: box.shipTo,
-    });
-    const pkg = res.packages[0];
-    if (res.service && res.service !== (effService(box, service))) throw new Error(`UPS returned service ${res.service}, order asked for ${effService(box, service)}. Void tracking ${pkg.tracking} before retrying.`);
-    if (!test && !!res.signature !== !!box.signature) throw new Error(`Signature setting on the label does not match the order (tracking ${pkg.tracking}). Void it before retrying.`);
-    boxes.push({ ...box, tracking: pkg.tracking, labelB64: pkg.labelB64, shipmentId: res.shipmentId });
+  const created = []; // trackings bought so far, reported even if a later step throws
+  let failure = null;
+  try {
     if (!test) {
-      for (const j of box.jobs) {
-        const { error } = await supabase
-          .from("dropship_jobs")
-          .update({ status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(effService(box, service)), error: null, updated_at: new Date().toISOString() })
-          .eq("order_id", j.order_id)
-          .in("status", ["new", "error"]);
-        if (error) jobUpdateErrors.push(`${j.order_id}: ${error.message}`);
+      const dupes = await findExistingLabels(supabase, plan.flatMap((p) => p.pos));
+      if (dupes.length) throw new Error(`Label already exists: ${dupes.map((d) => `PO ${d.po} (${d.tracking})`).join(", ")}`);
+    }
+    for (const [idx, box] of plan.entries()) {
+      const want = effService(box, service); // faster of (order request, page picker): an upgrade wins, never a downgrade
+      let res = null;
+      let pkg = null;
+      try {
+        res = await createUpsLabels(supabase, {
+          boxes: [upsBox(box, idx)],
+          service: want,
+          signature: !!box.signature,
+          test,
+          shipToPreset: "zales_customer",
+          customerShipTo: box.shipTo,
+          idempotencyKey: `os:${box.jobs.map((j) => j.order_id).sort().join("+")}`, // same boxes retried => ups-ship returns the label already bought
+        });
+        pkg = res.packages[0];
+        if (!test) created.push(pkg.tracking);
+        // Record the label on the jobs right away, so a later check that throws cannot lose it.
+        const mismatch = res.service && res.service !== want
+          ? `UPS returned service ${res.service}, order asked for ${want}. Void tracking ${pkg.tracking} before retrying.`
+          : !test && !!res.signature !== !!box.signature
+            ? `Signature setting on the label does not match the order (tracking ${pkg.tracking}). Void it before retrying.`
+            : null;
+        if (!test) {
+          const patch = mismatch
+            ? { status: "error", prev_status: "new", tracking: pkg.tracking, error: `label: ${mismatch}` }
+            : { status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(want), error: null };
+          for (const j of box.jobs) {
+            const { data: upd, error } = await supabase
+              .from("dropship_jobs")
+              .update({ ...patch, claim_token: null, claimed_at: null, updated_at: new Date().toISOString() })
+              .eq("order_id", j.order_id)
+              .eq("claim_token", token)
+              .select("order_id");
+            if (error) jobUpdateErrors.push(`${j.order_id}: ${error.message}`);
+            else if (!upd?.length) jobUpdateErrors.push(`${j.order_id}: job was no longer claimed by this run`);
+          }
+        }
+        if (mismatch) throw new Error(mismatch);
+        boxes.push({ ...box, tracking: pkg.tracking, labelB64: pkg.labelB64, shipmentId: res.shipmentId });
+        onProgress?.(boxes.length, plan.length);
+      } catch (e) {
+        failure = new Error(`${e.message}${created.length ? ` Labels already bought in this run: ${created.join(", ")} (saved on their orders; do not buy again, reprint).` : ""}`);
+        break;
       }
     }
-    onProgress?.(boxes.length, plan.length);
+  } catch (e) {
+    failure = e;
+  } finally {
+    await release().catch(() => {}); // anything still claimed (failed / not reached) goes back to its old status
+  }
+  if (failure) {
+    failure.boxes = boxes;
+    failure.jobUpdateErrors = jobUpdateErrors;
+    failure.createdTrackings = created;
+    throw failure;
   }
   return { test, boxes, jobUpdateErrors };
 }
@@ -328,6 +389,8 @@ async function buildPackSheet(boxes) {
 // The packing slips come from the files the OrderStream bridge downloaded (table dropship_files).
 const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
+const poRegex = (po) => new RegExp("(?<!\\d)" + String(po).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\d)");
+
 // Finds which stored packing-slip file + page holds each PO. Returns { found: Map(po -> {fileId, bytes, pageIndexes}), missing: [po] }.
 async function findSlipPages(supabase, pos, limit = 40) {
   const want = new Set(pos.map(String));
@@ -357,7 +420,7 @@ async function findSlipPages(supabase, pos, limit = 40) {
       const hitsHere = new Map();
       for (let i = 0; i < texts.length; i++) {
         for (const po of want) {
-          if (found.has(po) || !texts[i].includes(po)) continue;
+          if (found.has(po) || !poRegex(po).test(texts[i])) continue; // whole PO number only, not inside a longer number
           if (!hitsHere.has(po)) hitsHere.set(po, new Set());
           hitsHere.get(po).add(i);
           const m = texts[i].match(/Page\s*(\d+)\s*of\s*(\d+)/i);

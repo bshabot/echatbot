@@ -4,7 +4,8 @@ import { useAlert } from "./Alerts/AlertContext";
 import { confirmLeave } from "../Hooks/useUnsavedChanges";
 import { Search, CornerDownLeft, Hammer, Loader2 } from "lucide-react";
 import { useSupabase } from "./SupaBaseProvider";
-import { NAV_SECTIONS } from "./navItems";
+import { visibleNavSections } from "./navItems";
+import usePermissions from "../Hooks/usePermissions";
 import { fuzzyFilter, fuzzyScore, looseLikePattern } from "../utils/fuzzy";
 
 /**
@@ -25,9 +26,11 @@ export default function CommandPalette() {
   const [opening, setOpening] = useState(false); // handing off to the chosen page
   const inputRef = useRef(null);
 
+  const { can } = usePermissions();
+  // Hidden (no-permission) pages are filtered out before search, so they never match.
   const pages = useMemo(
-    () => NAV_SECTIONS.flatMap((s) => s.items.map((i) => ({ ...i, section: s.name }))),
-    []
+    () => visibleNavSections(can).flatMap((s) => s.items.map((i) => ({ ...i, section: s.name }))),
+    [can]
   );
 
   useEffect(() => {

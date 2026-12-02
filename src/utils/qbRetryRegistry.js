@@ -41,7 +41,7 @@ import {
   syncItemForSample,
   updateItemPricesForRows,
 } from "./qbItems";
-import { prepareFactoryCostPoUpdates, sendPreparedPoUpdates } from "./qbPurchaseOrders";
+import { prepareFactoryCostPoUpdates } from "./qbPurchaseOrders";
 import { importQbPosFromQb } from "./qbPoImport";
 import { createSalesOrdersForPos, syncMemosFromQb } from "./qbSalesOrders";
 
@@ -75,10 +75,10 @@ export const QB_RETRY_REGISTRY = {
     const { settings } = liveEntities();
     return prepareFactoryCostPoUpdates(initiator.costView, { settings, supabase });
   },
-  "po-price-send": (initiator, supabase) => {
-    const { settings } = liveEntities();
-    return sendPreparedPoUpdates(initiator.prepared, { settings, supabase });
-  },
+  // "po-price-send" is deliberately NOT replayable from a stored initiator:
+  // after a reload, `prepared` is a stale snapshot of QuickBooks PO state, and
+  // blind-replaying it can re-send prices that already went through (or
+  // overwrite newer ones). It resumes through the page's re-prepare flow.
   "po-sync": (initiator, supabase) => {
     const { settings } = liveEntities();
     return importQbPosFromQb(supabase, { settings, view: initiator.view });

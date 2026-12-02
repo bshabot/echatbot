@@ -69,10 +69,11 @@ export default async (req) => {
         origin: "https://skumanager.cloud.jewels.com",
       },
       body: params.toString(),
+      signal: AbortSignal.timeout(20000),
     });
   } catch (e) {
     return Response.json(
-      { success: false, errorMessage: `Entra token endpoint unreachable: ${e?.message || e}` },
+      { success: false, errorMessage: `Entra token endpoint unreachable: ${e?.name === "TimeoutError" ? "timed out" : e?.message || e}` },
       { status: 502 }
     );
   }

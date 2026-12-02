@@ -23,4 +23,15 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Secrets / local env (keep the example)
+.env
+.env.*
+!.env.example
 *.env
+
+# Supabase CLI cache (leaks project ref / DB host)
+supabase/.temp/
+
+# Claude worktrees
+.claude/worktrees/

@@ -17,10 +17,24 @@ const supa = createClient(Deno.env.get("SUPABASE_URL")!, serviceKey());
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, x-client-info, apikey, content-type, x-cron-secret" };
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...CORS, "content-type": "application/json" } });
 
+// Read-merge-write with a compare-and-set on updated_at, retried, so two writers cannot silently overwrite each other.
 async function setStatus(patch: Record<string, unknown>) {
-  const { data } = await supa.from("dropship_settings").select("value").eq("key", "bridge_status").maybeSingle();
-  await supa.from("dropship_settings").upsert({ key: "bridge_status", value: { ...(data?.value ?? {}), ...patch }, updated_at: new Date().toISOString() });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { data } = await supa.from("dropship_settings").select("value, updated_at").eq("key", "bridge_status").maybeSingle();
+    const next = { value: { ...(data?.value ?? {}), ...patch }, updated_at: new Date().toISOString() };
+    if (!data) {
+      const { error } = await supa.from("dropship_settings").insert({ key: "bridge_status", ...next });
+      if (!error) return;
+      continue; // someone else inserted first: merge into theirs
+    }
+    let q = supa.from("dropship_settings").update(next).eq("key", "bridge_status");
+    q = data.updated_at == null ? q.is("updated_at", null) : q.eq("updated_at", data.updated_at);
+    const { data: upd } = await q.select("key");
+    if (upd?.length) return;
+  }
+  await supa.from("dropship_settings").upsert({ key: "bridge_status", value: patch, updated_at: new Date().toISOString() }); // last resort: never lose the newest status
 }
+
 async function isPaused() {
   const { data } = await supa.from("dropship_settings").select("value").eq("key", "paused").maybeSingle();
   return data ? data.value !== false : true;
@@ -47,9 +61,8 @@ async function withClient<T>(fn: (c: ReturnType<typeof makeClient>) => Promise<T
   try {
     r = await httpLogin(email, pw);
   } catch (e) {
-    const tr = (e as any).trace ?? [];
-    const t = tr?.length ? " | steps: " + tr.join("; ") : "";
-    throw new Error("NEEDS_LOGIN: automatic login failed: " + (e as Error).message + t);
+    console.error("orderstream login failed:", (e as Error).message, "| steps:", ((e as any).trace ?? []).join("; "));
+    throw new Error("NEEDS_LOGIN: automatic login failed");
   }
   // Login worked. Anything that fails from here is a real task error, not a login problem.
   jar = r.jar;
@@ -124,15 +137,29 @@ async function doSync() {
   return { seen: orders.length, inserted, packingSlips: intake.downloaded.length };
 }
 
+const CLAIM_TTL_MS = 10 * 60 * 1000; // a claim older than this is treated as abandoned (crashed run)
+
 async function doRun(limit = 5) {
   if (await isPaused()) return { skipped: "automation is off" };
-  const { data: all } = await supa.from("dropship_jobs").select("*").in("status", ["labeled", "shipped", "invoiced"]).order("first_seen_at").limit(20);
-  const jobs = (all ?? []).filter((j: any) => !j.problems || (Array.isArray(j.problems) ? j.problems.length === 0 : Object.keys(j.problems).length === 0)).slice(0, limit);
+  const { data: cand } = await supa.from("dropship_jobs").select("order_id, problems").in("status", ["labeled", "shipped", "invoiced"]).order("first_seen_at").limit(20);
+  const candIds = (cand ?? []).filter((j: any) => !j.problems || (Array.isArray(j.problems) ? j.problems.length === 0 : Object.keys(j.problems).length === 0)).slice(0, limit).map((j: any) => j.order_id);
+  if (!candIds.length) return { processed: 0 };
+  // Atomically claim the rows before acting on them: only rows this call actually claimed are processed,
+  // so an overlapping cron run / staff click cannot ship or invoice the same order twice.
+  const token = crypto.randomUUID();
+  const stale = new Date(Date.now() - CLAIM_TTL_MS).toISOString();
+  const { data: claimed, error: claimErr } = await supa.from("dropship_jobs")
+    .update({ claim_token: token, claimed_at: new Date().toISOString() })
+    .in("order_id", candIds).in("status", ["labeled", "shipped", "invoiced"])
+    .or(`claim_token.is.null,claimed_at.lt.${stale}`)
+    .select("*");
+  if (claimErr) throw new Error("claim: " + claimErr.message);
+  const jobs = (claimed ?? []).sort((a: any, b: any) => candIds.indexOf(a.order_id) - candIds.indexOf(b.order_id));
   if (!jobs.length) return { processed: 0 };
   const { data: run } = await supa.from("dropship_runs").insert({ live: true }).select().single();
   let processed = 0;
   const finish = (s: string) => supa.from("dropship_runs").update({ finished_at: new Date().toISOString(), summary: s }).eq("run_id", run.run_id);
-  const patch = (id: string, b: Record<string, unknown>) => supa.from("dropship_jobs").update({ ...b, updated_at: new Date().toISOString() }).eq("order_id", id);
+  const patch = (id: string, b: Record<string, unknown>) => supa.from("dropship_jobs").update({ ...b, updated_at: new Date().toISOString() }).eq("order_id", id).eq("claim_token", token);
   try {
     await withClient(async (c) => {
       for (const job of jobs) {
@@ -182,6 +209,40 @@ async function doRun(limit = 5) {
     await finish(`${processed} step(s) done`);
     return { processed };
   } catch (e) { await finish("stopped: " + (e as Error).message.slice(0, 200)); throw e; }
+  finally {
+    // Every claimed row goes back to the pool (rows that failed were already moved to status error; skipped/waiting ones stay in place to retry).
+    await supa.from("dropship_jobs").update({ claim_token: null, claimed_at: null }).eq("claim_token", token);
+  }
+}
+
+// Staff check: env allow-list (+ STAFF_ADMIN_EMAILS), JWT app_metadata.role, or a row in public.staff_access.
+// Fail closed: a lookup error denies and is logged. Result cached per email for 5s.
+const staffCache = new Map<string, { ok: boolean; at: number }>();
+async function isStaff(user: any, envName: string): Promise<boolean> {
+  const email = String(user?.email || "").trim().toLowerCase();
+  if (!email) return false;
+  const role = String(user?.app_metadata?.role || "").toLowerCase();
+  if (role === "staff" || role === "admin") return true;
+  if (!(user?.email_confirmed_at || user?.confirmed_at)) return false; // email/table/env paths need a confirmed email
+  const list = (name: string) => (Deno.env.get(name) || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if ([...list(envName), ...list("STAFF_ADMIN_EMAILS")].includes(email)) return true;
+  const hit = staffCache.get(email);
+  if (hit && Date.now() - hit.at < 5_000) return hit.ok;
+  const { data, error } = await supa.from("staff_access").select("email").eq("email", email).maybeSingle();
+  if (error) { console.error("staff_access lookup failed:", error.message); return false; }
+  const ok = !!data;
+  staffCache.set(email, { ok, at: Date.now() });
+  return ok;
+}
+
+// Constant-time string compare (hash both sides so length does not leak either).
+async function safeEqual(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [ha, hb] = await Promise.all([crypto.subtle.digest("SHA-256", enc.encode(a)), crypto.subtle.digest("SHA-256", enc.encode(b))]);
+  const x = new Uint8Array(ha), y = new Uint8Array(hb);
+  let d = 0;
+  for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
+  return d === 0;
 }
 
 Deno.serve(async (req) => {
@@ -191,15 +252,19 @@ Deno.serve(async (req) => {
     let isCron = false;
     if (sent) {
       const { data: row } = await supa.from("dropship_session").select("cookies").eq("id", 2).maybeSingle();
-      isCron = typeof row?.cookies === "string" && row.cookies === sent;
+      isCron = typeof row?.cookies === "string" && row.cookies.length > 0 && await safeEqual(row.cookies, sent);
     }
     if (!isCron) {
       const tok = (req.headers.get("authorization") ?? "").replace(/^Bearer /i, "");
       const { data, error } = await supa.auth.getUser(tok);
       if (error || !data?.user) return json({ error: "sign in required" }, 401);
+      if (!(await isStaff(data.user, "STAFF_ALLOWED_EMAILS"))) return json({ error: "not allowed" }, 403);
     }
     const body = await req.json().catch(() => ({}));
-    const { action = "status", limit } = body;
+    const { action = "status" } = body;
+    // limit: omitted = 5; otherwise a whole number 1-50.
+    const limit = body.limit === undefined || body.limit === null ? 5 : Number(body.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) return json({ error: "limit must be a whole number from 1 to 50" }, 400);
     if (action === "status") {
       const { data } = await supa.from("dropship_settings").select("*").in("key", ["paused", "bridge_status"]);
       return json({ settings: data });
@@ -223,19 +288,20 @@ Deno.serve(async (req) => {
         }));
       }
       if (action === "dry") {
-        const { data: jobs } = await supa.from("dropship_jobs").select("*").in("status", ["labeled", "shipped", "invoiced"]).limit(limit ?? 5);
+        const { data: jobs } = await supa.from("dropship_jobs").select("*").in("status", ["labeled", "shipped", "invoiced"]).limit(limit);
         return json(await withClient(async (c) => {
           const out: unknown[] = [];
           for (const job of jobs ?? []) {
             const step = job.status === "labeled" ? "ship" : job.status === "shipped" ? "invoice" : "stock";
             try { out.push({ order: job.order_id, step, result: await (step === "ship" ? shipOrder : step === "invoice" ? invoiceOrder : updateStock)(c, job, { dry: true }) }); }
-            catch (e) { out.push({ order: job.order_id, step, error: (e as Error).message }); }
+            catch (e) { console.error("dry run failed for", job.order_id, (e as Error).message); out.push({ order: job.order_id, step, error: "dry run failed (see server logs)" }); }
           }
           return out;
         }));
       }
       if (action === "stockdry") {
-        return json(await withClient(async (c) => updateStock(c, { items: (body.skus ?? []).map((s: string) => ({ vendor_sku: s, qty: 1 })) }, { dry: true })));
+        if (!Array.isArray(body.skus) || body.skus.length > 100 || body.skus.some((s: unknown) => typeof s !== "string")) return json({ error: "skus must be an array of up to 100 strings" }, 400);
+        return json(await withClient(async (c) => updateStock(c, { items: body.skus.map((s: string) => ({ vendor_sku: s, qty: 1 })) }, { dry: true })));
       }
       if (action === "gridrow") return json(await withClient((c) => gridRow(c, String(body.sku ?? ""))));
       if (action === "addform") return json(await withClient((c) => addFormInfo(c)));
@@ -267,8 +333,9 @@ Deno.serve(async (req) => {
       return json({ error: "unknown action" }, 400);
     } catch (e) {
       const m = (e as Error).message;
+      console.error("orderstream-bridge action failed:", action, m);
       await setStatus({ at: new Date().toISOString(), message: m.slice(0, 900), needs_login: m.startsWith("NEEDS_LOGIN"), session_ok: !m.startsWith("NEEDS_LOGIN") });
-      return json({ error: m }, 500);
+      return json({ error: m.startsWith("NEEDS_LOGIN") ? "OrderStream login needed" : "Action failed. See the bridge status or server logs." }, 500);
     }
-  } catch (e) { return json({ error: (e as Error).message }, 500); }
+  } catch (e) { console.error("orderstream-bridge error:", (e as Error).message); return json({ error: "Request failed" }, 500); }
 });

@@ -1,40 +1,30 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { createClient } from '@supabase/supabase-js';
+import { getSupabase, supabase } from '../utils/supabaseClient';
 
 // Create Supabase Context
 const SupabaseContext = createContext(null);
 
-// Environment Variables
-const supabaseUrl = process.env.VITE_SUPABASE_URL;
-const supabaseKey = process.env.VITE_SUPABASE_ANON_KEY;
-
-// Validate Environment Variables
-if (!supabaseUrl || !supabaseKey) {
-  throw new Error('Supabase URL or Key is missing. Please check your environment variables.');
-}
-
-// Initialize Supabase Client
-const supabase = createClient(supabaseUrl, supabaseKey);
 
 export default function SupabaseProvider({ children }) {
   const [session, setSession] = useState(null);
+  const client = getSupabase();
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    client.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
     });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = client.auth.onAuthStateChange((_event, session) => {
       setSession(session);
     });
 
     return () => subscription.unsubscribe();
-  }, []);
+  }, [client]);
 
   return (
-    <SupabaseContext.Provider value={{ supabase, session }}>
+    <SupabaseContext.Provider value={{ supabase: client, session }}>
       {children}
     </SupabaseContext.Provider>
   );
@@ -51,9 +41,11 @@ export const useSupabase = () => {
 export const handleImageUpload = async (files) => {
   const imageUrls = [];
   for (const file of files) {
-    const { data, error } = await supabase.storage
+    // Unique prefix so same-named files never overwrite each other.
+    const path = `public/${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${file.name}`;
+    const { error } = await supabase.storage
       .from('echatbot')
-      .upload(`public/${file.name}`, file);
+      .upload(path, file);
 
     if (error) {
       console.error('Error uploading image:', error);
@@ -62,10 +54,10 @@ export const handleImageUpload = async (files) => {
 
     const { data: publicURL } = supabase.storage
       .from('echatbot')
-      .getPublicUrl(`public/${file.name}`);
+      .getPublicUrl(path);
 
     if (publicURL) {
-      imageUrls.push(publicURL.publicURL);
+      imageUrls.push(publicURL.publicUrl);
     }
   }
   return imageUrls;

@@ -118,7 +118,18 @@ export function createHandler({ rpc = realRpc, env = process.env, storage = real
         }
         case "changePassword": {
           const next = typeof body.newPassword === "string" ? body.newPassword : "";
-          const email = typeof body.email === "string" ? body.email : "";
+          const oldPw = typeof body.oldPassword === "string" ? body.oldPassword.slice(0, 300) : "";
+          // The email comes from the session itself, never from the request.
+          const sess = await call("vendor_portal_session", { p_session: session });
+          const email = typeof sess?.email === "string" ? sess.email : "";
+          if (!email) return denied();
+          if (!(await within(`pwchange:${session}`, 5, 15 * 60))) {
+            return json({ error: "rate_limited", message: "Too many attempts. Try again later." }, 429);
+          }
+          const rows = await call("vendor_login_lookup", { p_email: email.toLowerCase() });
+          const acct = Array.isArray(rows) ? rows[0] : null;
+          const same = await verifyPassword(oldPw || "x", acct?.password_hash || (await dummyHash()));
+          if (!acct || !same) return json({ error: "invalid", message: "Your current password is not correct." }, 400);
           const problem = checkPasswordPolicy(next, email);
           if (problem) return json({ error: "invalid", message: problem }, 400);
           await call("vendor_change_password", { p_session: session, p_new_hash: await hashPassword(next) });

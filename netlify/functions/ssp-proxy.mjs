@@ -14,6 +14,7 @@
 const SSP_API_BASE = "https://api.skumanager.cloud.jewels.com";
 
 import { requireStaff, notSignedIn } from "../lib/staffAuth.mjs";
+import { SSP_BROWSER_HEADERS } from "../lib/browserHeaders.mjs";
 
 export default async (req) => {
   if (!(await requireStaff(req))) return notSignedIn();
@@ -36,17 +37,7 @@ export default async (req) => {
   // added, so they're sent here too rather than risk the same gate on the
   // main SSP API.
   const headers = {
-    accept: "application/json, text/plain, */*",
-    "accept-language": "en-US,en;q=0.9",
-    origin: "https://skumanager.cloud.jewels.com",
-    referer: "https://skumanager.cloud.jewels.com/",
-    "user-agent":
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
-    "sec-ch-ua": '"Not=A?Brand";v="99", "Google Chrome";v="151", "Chromium";v="151"',
-    "sec-ch-ua-mobile": "?0",
-    "sec-ch-ua-platform": '"Windows"',
-    "sec-fetch-dest": "empty",
-    "sec-fetch-mode": "cors",
+    ...SSP_BROWSER_HEADERS,
     "sec-fetch-site": "same-site",
     // Captured 2026-09-14 off a real SKU Manager materials-tab request
     // (S191762/item 1) that worked, compared against our own call to the

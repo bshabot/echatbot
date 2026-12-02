@@ -1,12 +1,6 @@
 import { create } from "zustand";
-import { createClient } from "@supabase/supabase-js";
+import { supabase } from "../utils/supabaseClient";
 
-// Initialize Supabase
-const supabaseUrl =
-  process.env.VITE_SUPABASE_URL;
-const supabaseKey =
-  process.env.VITE_SUPABASE_ANON_KEY;
-const supabase = createClient(supabaseUrl, supabaseKey);
 
 export const useGenericStore = create((set, get) => ({
   entities: {},

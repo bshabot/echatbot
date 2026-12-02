@@ -12,6 +12,15 @@ export const SHIPMENTS_TABLE = "shipments";
 //      and isn't shipped. Findings only.
 
 import { parseMemo, defaultRouteForVendor } from "./shipmentMemoParser";
+import { fetchAll } from "./fetchAll";
+
+// PostgREST puts an .in() list in the URL — keep each request's list modest.
+const IN_CHUNK = 200;
+function chunkList(arr, size = IN_CHUNK) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
 
 /**
  * Turn each Signet PO's QuickBooks memo into shipment link rows.
@@ -40,24 +49,43 @@ export async function linkShipmentsFromMemos(supabase, { poNumbers = null } = {}
   if (!supabase) return out;
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
-  let q = supabase
-    .from("running_line_purchase_orders")
-    .select("id, po_number, memo, ship_date, due_date")
-    .eq("direction", "forward")
-    .not("memo", "is", null);
-  if (Array.isArray(poNumbers) && poNumbers.length) q = q.in("po_number", poNumbers);
-  const { data: pos, error } = await q;
-  if (error) {
-    out.errors.push("read POs: " + error.message);
+  // Paged (fetchAll) — a plain select is cut at PostgREST's 1000 rows, which
+  // would hide POs/rows past it (and make existing links look missing).
+  const readPos = (nums) =>
+    fetchAll(() => {
+      let q = supabase
+        .from("running_line_purchase_orders")
+        .select("id, po_number, memo, ship_date, due_date")
+        .eq("direction", "forward")
+        .not("memo", "is", null)
+        .order("id");
+      if (nums) q = q.in("po_number", nums);
+      return q;
+    });
+  let pos;
+  try {
+    if (Array.isArray(poNumbers) && poNumbers.length) {
+      pos = [];
+      for (const part of chunkList(poNumbers)) pos.push(...(await readPos(part)));
+    } else {
+      pos = await readPos(null);
+    }
+  } catch (error) {
+    out.errors.push("read POs: " + (error?.message || error));
     return out;
   }
 
-  const { data: ships, error: e2 } = await supabase
-    .from(SHIPMENTS_TABLE)
-    .select("id, vendor_po, signet_po_number, vendor, memo_unlinked_at")
-    .is("deleted_at", null);
-  if (e2) {
-    out.errors.push("read shipments: " + e2.message);
+  let ships;
+  try {
+    ships = await fetchAll(() =>
+      supabase
+        .from(SHIPMENTS_TABLE)
+        .select("id, vendor_po, signet_po_number, vendor, memo_unlinked_at")
+        .is("deleted_at", null)
+        .order("id")
+    );
+  } catch (e2) {
+    out.errors.push("read shipments: " + (e2?.message || e2));
     return out;
   }
 
@@ -131,11 +159,16 @@ export async function linkShipmentsFromMemos(supabase, { poNumbers = null } = {}
 export async function syncShipmentsFromPOs(supabase) {
   const summary = { checkedSOs: 0, findings: [], errors: [], datesFixed: 0 };
 
-  const { data: rows, error } = await supabase
-    .from(SHIPMENTS_TABLE)
-    .select("id, vendor_po, signet_po_number, vendor, status, route, ship_date, due_date, factory_shipped_at, hk_arrived_at, hk_departed_at, received_confirmed_at, deleted_at");
-  if (error) {
-    summary.errors.push("read shipments: " + error.message);
+  let rows;
+  try {
+    rows = await fetchAll(() =>
+      supabase
+        .from(SHIPMENTS_TABLE)
+        .select("id, vendor_po, signet_po_number, vendor, status, route, ship_date, due_date, factory_shipped_at, hk_arrived_at, hk_departed_at, received_confirmed_at, deleted_at")
+        .order("id")
+    );
+  } catch (error) {
+    summary.errors.push("read shipments: " + (error?.message || error));
     return summary;
   }
   const live = (rows ?? []).filter((r) => !r.deleted_at);
@@ -151,13 +184,22 @@ export async function syncShipmentsFromPOs(supabase) {
   );
   if (openSOs.size === 0) return summary;
 
-  const { data: pos, error: e2 } = await supabase
-    .from("running_line_purchase_orders")
-    .select("po_number, memo, ship_date, due_date")
-    .eq("direction", "forward")
-    .in("po_number", [...openSOs]);
-  if (e2) {
-    summary.errors.push("read Signet POs: " + e2.message);
+  const pos = [];
+  try {
+    for (const part of chunkList([...openSOs])) {
+      pos.push(
+        ...(await fetchAll(() =>
+          supabase
+            .from("running_line_purchase_orders")
+            .select("po_number, memo, ship_date, due_date")
+            .eq("direction", "forward")
+            .in("po_number", part)
+            .order("id")
+        ))
+      );
+    }
+  } catch (e2) {
+    summary.errors.push("read Signet POs: " + (e2?.message || e2));
     return summary;
   }
 

@@ -10,18 +10,15 @@
 // and for reprinting an import batch by sample_id.
 // ---------------------------------------------------------------------------
 
-import { createClient } from '@supabase/supabase-js';
+import { getSupabase } from '../supabaseClient';
 
 const VIEW = 'sample_with_stones_export';
 
 // Lazy fallback client (same pattern as VendorStore / SupaBaseProvider) so the
 // print path can resolve vendor names without a client threaded through every
 // caller. Prefer a passed-in `supabase` when available.
-let _client = null;
 function fallbackClient() {
-  if (_client) return _client;
-  _client = createClient(process.env.VITE_SUPABASE_URL, process.env.VITE_SUPABASE_ANON_KEY);
-  return _client;
+  return getSupabase();
 }
 
 let _vendorsMap = null;

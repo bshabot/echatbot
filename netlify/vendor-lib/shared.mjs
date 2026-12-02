@@ -4,7 +4,7 @@
 // Secrets: SUPABASE_SERVICE_ROLE_KEY lives only in Netlify environment
 // variables. It is never read by the browser bundle and never logged.
 
-import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { argon2id, argon2Verify } from "hash-wasm";
 
 export const COOKIE_NAME = "__Host-vp";
@@ -204,12 +204,11 @@ export function errorResponse(err) {
 
 // ---------------------------------------------------------------- request checks
 
+// Netlify sets these itself and overwrites any client-supplied value; the
+// client-sent x-forwarded-for is spoofable, so it is never used. With no
+// trusted header the shared "unknown" bucket is the strict last resort.
 export function clientIp(req) {
-  return (
-    req.headers.get("x-nf-client-connection-ip") ||
-    (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
-    "unknown"
-  );
+  return req.headers.get("x-nf-client-connection-ip") || req.headers.get("client-ip") || "unknown";
 }
 
 export function allowedOrigins(req, env = process.env) {
@@ -286,9 +285,3 @@ export function readCookie(req, name = COOKIE_NAME) {
 export function sessionCookie(value, maxAge) {
   return `${COOKIE_NAME}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
 }
-
-export const constantTimeEqual = (a, b) => {
-  const x = Buffer.from(String(a));
-  const y = Buffer.from(String(b));
-  return x.length === y.length && timingSafeEqual(x, y);
-};
