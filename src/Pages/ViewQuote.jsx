@@ -21,10 +21,6 @@ export default function ViewQuote({ quoteId, forPdf, resolve }) {
   const { showMessage } = useMessage();
   const quote =
     new URLSearchParams(location.search).get("quote") || quoteId || null;
-  // Buyer links carry an unguessable share token (?share=...) instead of the quote number.
-  const shareToken = new URLSearchParams(location.search).get("share");
-  // A signed-in staff member still opens quotes by number; the token is for signed-out buyers.
-  const buyerMode = !isAuthenticated && !!shareToken;
   const [formData, setFormData] = useState({
     agent: "",
     buyer: "",
@@ -42,8 +38,8 @@ export default function ViewQuote({ quoteId, forPdf, resolve }) {
   // const [filter, setFilters] = useState();
   useEffect(() => {
     const updateStatusToViewed = async () => {
-      if (buyerMode) {
-        const { error } = await supabase.rpc("mark_quote_viewed_by_token", { p_token: shareToken });
+      if (!isAuthenticated && quote) {
+        const { error } = await supabase.rpc("mark_quote_viewed", { p_quote_number: quote });
 
         if (error) {
           console.error("Error updating quote status to viewed:", error);
@@ -54,10 +50,10 @@ export default function ViewQuote({ quoteId, forPdf, resolve }) {
     };
 
     updateStatusToViewed();
-  }, [buyerMode, shareToken, supabase]);
+  }, [isAuthenticated, quote, supabase]);
 
   useEffect(() => {
-    if (quote || buyerMode) {
+    if (quote) {
       console.log(quote, "quote from params");
       const fetchQuote = async () => {
         setIsLoading(true);
@@ -65,7 +61,7 @@ export default function ViewQuote({ quoteId, forPdf, resolve }) {
         // Buyers (not signed in) get a buyer-safe copy from a server function; staff read the full view.
         const { data, error } = isAuthenticated
           ? await supabase.from("quote_with_lineitems_and_product").select("*").eq("quoteNumber", quote).single()
-          : await supabase.rpc("get_shared_quote_by_token", { p_token: shareToken });
+          : await supabase.rpc("get_shared_quote", { p_quote_number: quote });
 
         if (error || !data) {
           console.error("Error fetching quote:", error);
@@ -104,7 +100,7 @@ export default function ViewQuote({ quoteId, forPdf, resolve }) {
         resolve();
       }
     }
-  }, [quote, shareToken, resolve, !!isAuthenticated]); // Added resolve to dependencies
+  }, [quote, resolve, !!isAuthenticated]); // Added resolve to dependencies
 
   // New useEffect to call resolve when component is fully loaded and rendered
   useEffect(() => {
@@ -207,8 +203,8 @@ export default function ViewQuote({ quoteId, forPdf, resolve }) {
       console.log("Empty value, not updating");
       return;
     }
-    const { error } = await supabase.rpc("set_buyer_comment_by_token", {
-      p_token: shareToken,
+    const { error } = await supabase.rpc("set_buyer_comment", {
+      p_quote_number: quote,
       p_line_item_id: rowIndex,
       p_comment: value,
     });

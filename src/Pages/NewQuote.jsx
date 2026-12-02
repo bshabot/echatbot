@@ -404,7 +404,7 @@ useEffect(() => {
     try {
       const { data: q, error } = await supabase.from("quotes").select("*").eq("quoteNumber", fromNumber).single();
       if (error || !q) throw error || new Error("Quote not found");
-      const { id, quoteNumber, created_at, updated_at, share_token, ...copy } = q;
+      const { id, quoteNumber, created_at, updated_at, ...copy } = q;
       const { data: nq, error: e2 } = await supabase
         .from("quotes")
         .insert([{ ...copy, updated_at: new Date().toISOString() }])
@@ -430,9 +430,7 @@ useEffect(() => {
 
   const copyCustomerLink = async (quoteNumber) => {
     try {
-      const { data: q, error } = await supabase.from("quotes").select("share_token").eq("quoteNumber", quoteNumber).single();
-      if (error || !q?.share_token) throw error || new Error("No share token");
-      await navigator.clipboard.writeText(`${window.location.origin}/viewQuote?share=${q.share_token}`);
+      await navigator.clipboard.writeText(`${window.location.origin}/viewQuote?quote=${quoteNumber}`);
       showMessage("Customer link copied. Paste it into an email to send the quote.", { type: "success" });
     } catch {
       showMessage("Could not copy the link", { type: "error" });
