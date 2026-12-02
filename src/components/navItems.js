@@ -15,6 +15,7 @@ import {
   PackageSearch,
   Inbox,
   Scale,
+  Package,
 } from "lucide-react";
 
 // Single source of truth for navigation: the sidebar and the Ctrl+K palette
@@ -49,6 +50,7 @@ export const NAV_SECTIONS = [
       { icon: PackageSearch, label: "OrderStream", to: "/orderstream", keywords: ["signet", "dropship", "commercehub", "orders", "ship confirm", "invoice"] },
       { icon: Inbox, label: "Vendor Submissions", to: "/vendor-submissions", keywords: ["vendor", "portal", "approve", "review", "submissions"] },
       { icon: Scale, label: "Signet AP", to: "/invoice-match", requires: "signet_ap", keywords: ["invoice match", "signet", "payments", "chargebacks", "quickbooks", "qb", "chargeback", "invoice", "reconcile", "payment"] },
+      { icon: Package, label: "Pad Stock", to: "/pad-stock", keywords: ["pads", "packaging", "inventory", "reorder", "a&h"] },
       { icon: Truck, label: "Shipments", to: "/shipments", keywords: ["ship", "tracking", "ups", "freight"] },
     ],
   },
