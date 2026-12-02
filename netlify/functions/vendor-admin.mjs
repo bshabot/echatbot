@@ -4,13 +4,13 @@
 // password never reaches the database in plain text, and no role can read one
 // back. The caller must be a logged-in PLM user: their Supabase access token is
 // verified against Supabase Auth on every call, and must be on the staff
-// allow-list (STAFF_ALLOWED_EMAILS) or carry app_metadata.role staff/admin.
+// allow-list (staff_access table, STAFF_ADMIN_EMAILS / STAFF_ALLOWED_EMAILS) or carry app_metadata.role staff/admin.
 //
 // Actions: createAccount, resetPassword, setEnabled, revokeSessions
 // createAccount / resetPassword return a temporary password ONCE; the vendor
 // is forced to choose their own at first login.
 //
-// Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, STAFF_ALLOWED_EMAILS, optional VENDOR_PORTAL_ORIGINS
+// Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, STAFF_ADMIN_EMAILS, STAFF_ALLOWED_EMAILS, optional VENDOR_PORTAL_ORIGINS
 // Plan: docs/vendor-portal-build-plan.md
 
 import {

@@ -215,6 +215,25 @@ async function doRun(limit = 5) {
   }
 }
 
+// Staff check: env allow-list (+ STAFF_ADMIN_EMAILS), JWT app_metadata.role, or a row in public.staff_access.
+// Fail closed: a lookup error denies and is logged. Result cached per email for 30s.
+const staffCache = new Map<string, { ok: boolean; at: number }>();
+async function isStaff(user: any, envName: string): Promise<boolean> {
+  const email = String(user?.email || "").toLowerCase();
+  if (!email) return false;
+  const role = String(user?.app_metadata?.role || "").toLowerCase();
+  if (role === "staff" || role === "admin") return true;
+  const list = (name: string) => (Deno.env.get(name) || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if ([...list(envName), ...list("STAFF_ADMIN_EMAILS")].includes(email)) return true;
+  const hit = staffCache.get(email);
+  if (hit && Date.now() - hit.at < 30_000) return hit.ok;
+  const { data, error } = await supa.from("staff_access").select("email").eq("email", email).maybeSingle();
+  if (error) { console.error("staff_access lookup failed:", error.message); return false; }
+  const ok = !!data;
+  staffCache.set(email, { ok, at: Date.now() });
+  return ok;
+}
+
 // Constant-time string compare (hash both sides so length does not leak either).
 async function safeEqual(a: string, b: string): Promise<boolean> {
   const enc = new TextEncoder();
@@ -238,10 +257,7 @@ Deno.serve(async (req) => {
       const tok = (req.headers.get("authorization") ?? "").replace(/^Bearer /i, "");
       const { data, error } = await supa.auth.getUser(tok);
       if (error || !data?.user) return json({ error: "sign in required" }, 401);
-      // Fail closed: email on STAFF_ALLOWED_EMAILS, or JWT app_metadata.role staff/admin.
-      const allowed = (Deno.env.get("STAFF_ALLOWED_EMAILS") || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
-      const role = String((data.user as any).app_metadata?.role || "").toLowerCase();
-      if (!allowed.includes(String(data.user.email || "").toLowerCase()) && role !== "staff" && role !== "admin") return json({ error: "not allowed" }, 403);
+      if (!(await isStaff(data.user, "STAFF_ALLOWED_EMAILS"))) return json({ error: "not allowed" }, 403);
     }
     const body = await req.json().catch(() => ({}));
     const { action = "status" } = body;

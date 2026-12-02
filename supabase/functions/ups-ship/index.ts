@@ -150,19 +150,31 @@ const PRESETS: Record<string, any> = {
 // ── v12: who may call this ──────────────────────────────────────────────────
 // verify_jwt lets the public anon key through, and that key ships in the PLM
 // front end. Require a real signed-in user instead.
+// Staff check: env allow-list (+ STAFF_ADMIN_EMAILS), JWT app_metadata.role, or a row in public.staff_access.
+// Fail closed: a lookup error denies and is logged. Result cached per email for 30s.
+const staffCache = new Map<string, { ok: boolean; at: number }>();
+async function isStaff(user: any, envName: string): Promise<boolean> {
+  const email = String(user?.email || "").toLowerCase();
+  if (!email) return false;
+  const role = String(user?.app_metadata?.role || "").toLowerCase();
+  if (role === "staff" || role === "admin") return true;
+  const list = (name: string) => (Deno.env.get(name) || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if ([...list(envName), ...list("STAFF_ADMIN_EMAILS")].includes(email)) return true;
+  const hit = staffCache.get(email);
+  if (hit && Date.now() - hit.at < 30_000) return hit.ok;
+  const { data, error } = await supa.from("staff_access").select("email").eq("email", email).maybeSingle();
+  if (error) { console.error("staff_access lookup failed:", error.message); return false; }
+  const ok = !!data;
+  staffCache.set(email, { ok, at: Date.now() });
+  return ok;
+}
+
 async function requireUser(req: Request) {
   const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!token) throw new HttpError(401, "sign in required");
   const { data, error } = await supa.auth.getUser(token);
   if (error || !data?.user) throw new HttpError(401, "sign in required (the public anon key is not accepted)");
-  const allowed = (Deno.env.get("UPS_SHIP_ALLOWED_EMAILS") || "")
-    .split(",")
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  // Fail closed: email must be on UPS_SHIP_ALLOWED_EMAILS, or the JWT app_metadata.role must be staff/admin.
-  const role = String((data.user as any).app_metadata?.role || "").toLowerCase();
-  const emailOk = allowed.includes(String(data.user.email || "").toLowerCase());
-  if (!emailOk && role !== "staff" && role !== "admin") {
+  if (!(await isStaff(data.user, "UPS_SHIP_ALLOWED_EMAILS"))) {
     throw new HttpError(403, "this account is not allowed to create labels");
   }
   return data.user;

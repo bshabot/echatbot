@@ -29,6 +29,7 @@ import AuditLogCard from "../components/Settings/AuditLogCard";
 import OrderStreamActivityCard from "../components/Settings/OrderStreamActivityCard";
 import SspTemplatesCard from "../components/Settings/SspTemplatesCard";
 import VendorPortalCard from "../components/Settings/VendorPortalCard";
+import StaffAccessCard from "../components/Settings/StaffAccessCard";
 import { calibratePrinter } from "../utils/tags/browserPrint";
 import { normalizeModel, stripModel } from "../utils/labelOrderUtils";
 import { MAPPABLE_SAMPLE_FIELDS } from "../utils/qbItems";
@@ -100,7 +101,7 @@ const INTEGRATION_SECTIONS = new Set(["qbIntegration", "sspIntegration"]);
 // Kept in sync with the TABS ids further down — used to validate/read the
 // ?tab= URL param so a refresh (or a shared link) lands back on the same
 // tab instead of always resetting to Overview.
-const SETTINGS_TAB_IDS = ["overview", "options", "quickbooks", "ssp", "logs", "audit", "orderstream", "vendorportal", "printer"];
+const SETTINGS_TAB_IDS = ["overview", "options", "quickbooks", "ssp", "logs", "audit", "orderstream", "vendorportal", "staffaccess", "printer"];
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -1009,10 +1010,11 @@ export default function Settings() {
     { id: "audit", group: "Monitor", label: "Audit log", short: "Audit", icon: History },
     { id: "orderstream", group: "Monitor", label: "OrderStream activity", short: "OrderStream", icon: Activity },
     { id: "vendorportal", group: "Catalog", label: "Vendor portal", short: "Vendors", icon: Users },
+    { id: "staffaccess", group: "Admin", label: "Staff access", short: "Access", icon: Users },
     { id: "printer", group: "Devices", label: "Printer", short: "Printer", icon: Printer },
   ];
 
-  const NAV_GROUPS = ["Monitor", "Catalog", "Integrations", "Devices"].map((name) => ({
+  const NAV_GROUPS = ["Monitor", "Catalog", "Integrations", "Admin", "Devices"].map((name) => ({
     name,
     tabs: TABS.filter((t) => t.group === name),
   }));
@@ -1771,6 +1773,7 @@ export default function Settings() {
 
       {/* ---------------- vendor portal ---------------- */}
       {tab === "vendorportal" && <VendorPortalCard />}
+      {tab === "staffaccess" && <StaffAccessCard />}
 
       {/* ---------------- printer ---------------- */}
       {tab === "printer" && (

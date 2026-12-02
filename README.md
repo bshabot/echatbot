@@ -30,13 +30,18 @@ Browser app (set in a local `.env` or in the Netlify site settings; all must be 
 - `VITE_DB_HOST_URL` (prefix for stored image paths)
 
 Netlify functions read (see the files under `netlify/`): `SUPABASE_URL`, `SUPABASE_ANON_KEY`
-(falling back to the `VITE_` versions), `SSP_FILL_ALLOWED_ORIGINS`, `SSP_IMAGE_HOSTS`, plus
+(falling back to the `VITE_` versions), `SSP_FILL_ALLOWED_ORIGINS`, `SSP_IMAGE_HOSTS`, `SUPABASE_SERVICE_ROLE_KEY`, `STAFF_ADMIN_EMAILS`, `STAFF_ALLOWED_EMAILS`, plus
 Netlify's built-in `URL` and `DEPLOY_PRIME_URL`. Other function-specific secrets are in the
 function source.
 
 Supabase edge functions (`supabase/functions/*`) read: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
 (or `SUPABASE_SECRET_KEYS`), `ORDERSTREAM_EMAIL`, `ORDERSTREAM_PASSWORD`, `STAFF_ALLOWED_EMAILS`,
 `UPS_SHIP_ALLOWED_EMAILS`, `OS_QUICKINVOICE_URL`.
+
+Staff access: a signed-in Supabase user is not enough. `STAFF_ADMIN_EMAILS` (comma separated) is the
+one-time bootstrap of the first admin(s); after that, add and remove people in Settings > Staff access
+(table `staff_access`). `STAFF_ALLOWED_EMAILS` still works as a static extra allow-list. A user whose
+JWT `app_metadata.role` is `staff` or `admin` also passes.
 
 ## Database
 
