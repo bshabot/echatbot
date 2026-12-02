@@ -707,6 +707,125 @@ export async function ensureSalesOrderCreated(payload, { settings } = {}) {
   return { created: true, item };
 }
 
+// ── Signet chargebacks: credit memos + repayment sales orders ──────────────
+// DRY-RUN BY DEFAULT. A real write needs `dryRun: false` passed explicitly, which the UI only does from the
+// "Create in QuickBooks" confirm click after the user has seen the exact preview.
+
+/** GET /credit-memos?ref_number= — the duplicate check. Returns the credit memo or null. */
+export async function findCreditMemo(refNumber) {
+  if (!refNumber) return null;
+  try {
+    const rows = await qbFetch(`/credit-memos?ref_number=${encodeURIComponent(refNumber)}&include_lines=false`);
+    return Array.isArray(rows) && rows.length ? rows[0] : null;
+  } catch (e) {
+    if (!(e instanceof QbError)) throw e;
+    if (e.status === 404) return null;
+    const text = `${e.message || ""} ${typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail || "")}`;
+    if (/could not be found|not found in quickbooks/i.test(text)) return null;
+    throw e;
+  }
+}
+
+/**
+ * POST /credit-memos. payload = connector CreditMemoCreate (customer, ref_number, po_number?, memo?, lines[]).
+ * dryRun defaults to TRUE: the connector validates, returns the exact qbXML and the duplicate check, creates nothing.
+ * Only `dryRun: false` sends a real write (keyed `cm:{ref_number}` so a retry or double-click can't post twice).
+ */
+export function createCreditMemo(payload, { dryRun = true, idempotencyKey } = {}) {
+  if (!payload || !payload.customer || !payload.ref_number) {
+    throw new QbError("createCreditMemo: `customer` and `ref_number` (CM#) are required");
+  }
+  const real = dryRun === false;
+  const headers = real ? { "Idempotency-Key": idempotencyKey || `cm:${payload.ref_number}` } : undefined;
+  return qbFetch("/credit-memos", { method: "POST", body: { ...payload, dry_run: !real }, headers });
+}
+
+/** Repayment sales order: same POST /sales-orders, but dry-run by default (the connector flag is opt-in there). */
+export function createRepaymentSalesOrder(payload, { dryRun = true, idempotencyKey } = {}) {
+  if (!payload || !payload.customer || !payload.ref_number) {
+    throw new QbError("createRepaymentSalesOrder: `customer` and `ref_number` (SO#) are required");
+  }
+  const real = dryRun === false;
+  const headers = real ? { "Idempotency-Key": idempotencyKey || `so:${payload.ref_number}` } : undefined;
+  return qbFetch("/sales-orders", { method: "POST", body: { ...payload, dry_run: !real }, headers });
+}
+
+/**
+ * POST /credit-memos/{txn_id}/update — set the credit memo's Memo AND its Chargebacks line description to `memo`
+ * (the same text). DRY RUN by default: the connector returns current vs new and the exact qbXML and changes
+ * nothing. A real update (`dryRun: false`) needs `expectedEditSequence` from the dry run; the connector answers 409
+ * if the credit memo changed since. GATED: no-op unless the QB integration is on. A 404 "Not Found" means the
+ * connector is older than 0.13.0.
+ */
+export async function updateCreditMemoMemo(txnId, memo, { settings, dryRun = true, expectedEditSequence, idempotencyKey } = {}) {
+  if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off" };
+  if (!txnId) throw new QbError("updateCreditMemoMemo: the QuickBooks transaction id is required");
+  const real = dryRun === false;
+  const body = { memo, dry_run: !real, ...(real ? { expected_edit_sequence: expectedEditSequence } : {}) };
+  const headers = real && idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined;
+  return qbFetch(`/credit-memos/${encodeURIComponent(txnId)}/update`, { method: "POST", body, headers });
+}
+
+/** Gated wrapper: no-op unless the QB integration is on in Settings. kind: "cm" | "so". */
+export async function postSignetDocument(kind, payload, { settings, dryRun = true, idempotencyKey } = {}) {
+  if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off" };
+  const fn = kind === "so" ? createRepaymentSalesOrder : createCreditMemo;
+  return fn(payload, { dryRun, idempotencyKey });
+}
+
+/**
+ * GET /payments?ref_number= — the QuickBooks payments with this check/ACH number for the customer (read-only).
+ * Returns the first match or null. The duplicate guard for "Approve and post": a Signet SAP Payment# is the ref.
+ */
+export async function findPayment(refNumber, customer = QB_SALES_ORDER_CUSTOMER) {
+  if (!refNumber) return null;
+  const q = `ref_number=${encodeURIComponent(refNumber)}&customer=${encodeURIComponent(customer)}`;
+  try {
+    const rows = await qbFetch(`/payments?${q}`);
+    return Array.isArray(rows) && rows.length ? rows[0] : null;
+  } catch (e) {
+    if (!(e instanceof QbError)) throw e;
+    if (e.status === 404) return null;
+    const text = `${e.message || ""} ${typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail || "")}`;
+    if (/could not be found|not found in quickbooks/i.test(text)) return null;
+    throw e;
+  }
+}
+
+/**
+ * GET /payments for the customer in a date window (read-only): every payment with the invoices it was applied to
+ * (applied_to[{invoice_ref, amount, txn_type, ...}]). Used to see what was already entered by hand. GATED.
+ */
+export async function fetchQbPayments({ settings, dateFrom, dateTo, customer = QB_SALES_ORDER_CUSTOMER, timeoutMs = 180000 } = {}) {
+  if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off", rows: [] };
+  const qs = new URLSearchParams({ customer, limit: "1000" });
+  if (dateFrom) qs.set("date_from", dateFrom);
+  if (dateTo) qs.set("date_to", dateTo);
+  const rows = await qbFetch(`/payments?${qs}`, { timeoutMs });
+  return { rows: Array.isArray(rows) ? rows : [] };
+}
+
+/**
+ * POST /payments (ReceivePayment). payload = connector PaymentCreate: customer, txn_date, ref_number (= SAP Payment#),
+ * amount (the CASH), deposit_to, payment_method, memo, applied_to[{invoice_ref, amount, credits?[{credit_ref, amount}]}].
+ * `credits` needs connector >= 0.13.2. dryRun defaults to TRUE: validates, returns the exact qbXML and the duplicate
+ * check, creates nothing. Only `dryRun: false` writes (keyed `pay:{ref_number}` so a retry can't post twice).
+ */
+export function createPayment(payload, { dryRun = true, idempotencyKey } = {}) {
+  if (!payload || !payload.customer || !payload.ref_number) {
+    throw new QbError("createPayment: `customer` and `ref_number` (SAP Payment#) are required");
+  }
+  const real = dryRun === false;
+  const headers = real ? { "Idempotency-Key": idempotencyKey || `pay:${payload.ref_number}` } : undefined;
+  return qbFetch("/payments", { method: "POST", body: { ...payload, dry_run: !real }, headers });
+}
+
+/** Gated wrapper: no-op unless the QB integration is on in Settings. */
+export async function postPayment(payload, { settings, dryRun = true, idempotencyKey } = {}) {
+  if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off" };
+  return createPayment(payload, { dryRun, idempotencyKey });
+}
+
 /**
  * PATCH /sales-orders/{ref_number} — update header fields, existing lines
  * (by txn_line_id), and/or append new lines in one call. `payload` matches
@@ -856,4 +975,25 @@ export async function fetchMemosReport({ settings, view = QB_MEMOS_VIEW, timeout
   // their own longer budget. Still under the connector's own 240s ceiling.
   const rows = await qbFetch(`/views/${encodeURIComponent(view)}`, { timeoutMs });
   return { rows: Array.isArray(rows) ? rows : [] };
+}
+
+// ── AR invoices + credit memos (Signet invoice matcher) ─────────────────────
+/**
+ * GET /reports/CustomerBalanceDetail — invoices + credit memos (one row per
+ * txn) with header Memo and P.O. #. GATED. Returns { rows } normalized to
+ * { num, type, date, name, memo, po, amount }.
+ */
+export async function fetchQbArTxns({ settings, dateFrom, dateTo, entity = QB_SALES_ORDER_CUSTOMER, timeoutMs = 180000 } = {}) {
+  if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off", rows: [] };
+  const qs = new URLSearchParams({
+    date_from: dateFrom, date_to: dateTo, entity,
+    txn_types: "Invoice,CreditMemo", detail_level: "SummaryOnly",
+    columns: "RefNumber,TxnType,Date,Name,Memo,PONumber,Amount",
+  });
+  const rep = await qbFetch(`/reports/CustomerBalanceDetail?${qs}`, { timeoutMs });
+  const rows = (rep?.rows ?? []).filter((r) => r.type === "Data").map((r) => ({
+    num: r.cells["2"] ?? "", type: r.cells["3"] ?? "", date: r.cells["4"] ?? "", name: r.cells["5"] ?? "",
+    memo: r.cells["6"] ?? "", po: r.cells["7"] ?? "", amount: Number(r.cells["8"] ?? 0),
+  }));
+  return { rows };
 }

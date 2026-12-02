@@ -33,6 +33,7 @@ const ImageManager = lazy(() => import("./components/ImageManager"));
 const RunningLines = lazy(() => import("./Pages/RunningLines"));
 const ImportHistory = lazy(() => import("./Pages/ImportHistory"));
 const PurchaseOrders = lazy(() => import("./Pages/PurchaseOrders"));
+const InvoiceMatch = lazy(() => import("./Pages/InvoiceMatch"));
 const LabelOrders = lazy(() => import("./Pages/LabelOrders"));
 const ComponentOrders = lazy(() => import("./Pages/ComponentOrders"));
 const FactoryCosts = lazy(() => import("./Pages/FactoryCosts"));
@@ -166,6 +167,7 @@ function AppContent() {
                   <Route path="/components" element={<ComponentOrders />} />
                   <Route path="/factory-costs" element={<FactoryCosts />} />
                   <Route path="/orderstream" element={<OrderStream />} />
+                  <Route path="/invoice-match" element={<InvoiceMatch />} />
                   <Route path="/shipments" element={<Shipments />} />
                   <Route path="/metal-locks" element={<MetalLocks />} />
                   <Route path="/settings" element={<Settings />} />
