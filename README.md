@@ -41,7 +41,11 @@ Supabase edge functions (`supabase/functions/*`) read: `SUPABASE_URL`, `SUPABASE
 Staff access: a signed-in Supabase user is not enough. `STAFF_ADMIN_EMAILS` (comma separated) is the
 one-time bootstrap of the first admin(s); after that, add and remove people in Settings > Staff access
 (table `staff_access`). `STAFF_ALLOWED_EMAILS` still works as a static extra allow-list. A user whose
-JWT `app_metadata.role` is `staff` or `admin` also passes.
+JWT `app_metadata.role` is `staff` or `admin` also passes. In Settings > Staff access each person is
+No access, Staff or Admin, and staff can be given per-area permissions (currently Signet AP). Staff
+without the Signet AP permission can use everything else but get no Signet AP data (enforced by RLS via
+`public.has_permission`); admins have every permission. People allowed only through the env variables
+are not in the table and therefore do not get Signet AP either.
 
 ## Database
 

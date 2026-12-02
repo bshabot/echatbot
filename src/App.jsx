@@ -8,6 +8,8 @@ import ViewQuote from "./Pages/ViewQuote";
 import Login from "./Pages/Login";
 import VendorPreloader from "./components/VendorPreloader";
 import Loading from "./components/Loading";
+import usePermissions from "./Hooks/usePermissions";
+import { PERMISSIONS } from "./utils/permissions";
 import "./App.css";
 import SupaBaseProvider, { useSupabase } from "./components/SupaBaseProvider";
 import { MessageProvider } from "./components/Messages/MessageContext";
@@ -41,6 +43,21 @@ const MetalLocks = lazy(() => import("./Pages/MetalLocks"));
 const Shipments = lazy(() => import("./Pages/Shipments"));
 const OrderStream = lazy(() => import("./Pages/OrderStream"));
 const VendorSubmissions = lazy(() => import("./Pages/VendorSubmissions"));
+
+// Route guard — UX only. The database RLS is the real gate; this just shows a
+// friendly page instead of one that would load empty/erroring for this user.
+function RequirePermission({ permission, children }) {
+  const { isReady, can } = usePermissions();
+  if (!isReady) return <Loading fill />;
+  if (can(permission)) return children;
+  const label = PERMISSIONS.find((p) => p.key === permission)?.label || permission;
+  return (
+    <div className="max-w-md mx-auto mt-24 text-center text-gray-600">
+      <p className="text-lg font-semibold text-gray-800">You don&apos;t have access to {label}.</p>
+      <p className="mt-2 text-sm">Ask an admin to enable it in Settings &gt; Staff access.</p>
+    </div>
+  );
+}
 
 function AppContent() {
   // Pinned collapse state (see SidebarStore) — drives this page's left margin.
@@ -167,7 +184,7 @@ function AppContent() {
                   <Route path="/components" element={<ComponentOrders />} />
                   <Route path="/factory-costs" element={<FactoryCosts />} />
                   <Route path="/orderstream" element={<OrderStream />} />
-                  <Route path="/invoice-match" element={<InvoiceMatch />} />
+                  <Route path="/invoice-match" element={<RequirePermission permission="signet_ap"><InvoiceMatch /></RequirePermission>} />
                   <Route path="/shipments" element={<Shipments />} />
                   <Route path="/metal-locks" element={<MetalLocks />} />
                   <Route path="/settings" element={<Settings />} />

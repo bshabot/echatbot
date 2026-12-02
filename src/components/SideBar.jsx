@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
-import { NAV_SECTIONS } from './navItems';
+import { visibleNavSections } from './navItems';
+import usePermissions from '../Hooks/usePermissions';
 import ProfileButton from './MiscComponenets/ProfileButton';
 import { useSidebarStore } from '../store/SidebarStore';
 
@@ -9,6 +10,8 @@ export default function Sidebar() {
   const collapsed = useSidebarStore((s) => s.collapsed);
   const toggleCollapsed = useSidebarStore((s) => s.toggleCollapsed);
   const [hovered, setHovered] = useState(false);
+  const { can } = usePermissions();
+  const navSections = visibleNavSections(can);
 
   // Collapsed = a 3.5rem icon rail. Hovering it shows the full sidebar
   // again, WITHOUT pushing the page: the expanded state is an overlay on top
@@ -93,7 +96,7 @@ export default function Sidebar() {
         </button>
 
         <nav className="mt-3" aria-label="Main">
-          {NAV_SECTIONS.map((section, si) => (
+          {navSections.map((section, si) => (
             <div key={section.name} className={si > 0 ? 'mt-2' : ''}>
               {/* Section heading when open; a hairline when collapsed/mobile */}
               <div
