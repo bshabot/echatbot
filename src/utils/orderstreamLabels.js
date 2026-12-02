@@ -229,6 +229,7 @@ export async function boxesFromStored(supabase, jobs) {
     items: js.flatMap((j) => (j.items || []).map((i) => ({ ...i, po: j.po_number }))),
     pos: [...new Set(js.map((j) => j.po_number))].sort(),
     tracking,
+    signature: (() => { try { return requestedService(js[0]).signature; } catch { return false; } })(),
     labelB64: labels[tracking] || null,
   }));
 }
