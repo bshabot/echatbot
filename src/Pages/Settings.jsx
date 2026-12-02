@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useUnsavedChanges } from "../Hooks/useUnsavedChanges";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -635,6 +635,8 @@ export default function Settings() {
   );
 
   useUnsavedChanges(!!dirty);
+  const staffSeen = useRef(false);
+  if (tab === "staffaccess") staffSeen.current = true;
 
   const saveFormData = async () => {
     if (!formData) return;
@@ -1773,7 +1775,12 @@ export default function Settings() {
 
       {/* ---------------- vendor portal ---------------- */}
       {tab === "vendorportal" && <VendorPortalCard />}
-      {tab === "staffaccess" && <StaffAccessCard />}
+      {/* Stays mounted once opened so unsaved staff edits survive switching tabs (the card guards leaving the page). */}
+      {(tab === "staffaccess" || staffSeen.current) && (
+        <div className={tab === "staffaccess" ? "" : "hidden"}>
+          <StaffAccessCard />
+        </div>
+      )}
 
       {/* ---------------- printer ---------------- */}
       {tab === "printer" && (

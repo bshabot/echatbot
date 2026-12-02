@@ -216,17 +216,18 @@ async function doRun(limit = 5) {
 }
 
 // Staff check: env allow-list (+ STAFF_ADMIN_EMAILS), JWT app_metadata.role, or a row in public.staff_access.
-// Fail closed: a lookup error denies and is logged. Result cached per email for 30s.
+// Fail closed: a lookup error denies and is logged. Result cached per email for 5s.
 const staffCache = new Map<string, { ok: boolean; at: number }>();
 async function isStaff(user: any, envName: string): Promise<boolean> {
-  const email = String(user?.email || "").toLowerCase();
+  const email = String(user?.email || "").trim().toLowerCase();
   if (!email) return false;
   const role = String(user?.app_metadata?.role || "").toLowerCase();
   if (role === "staff" || role === "admin") return true;
+  if (!(user?.email_confirmed_at || user?.confirmed_at)) return false; // email/table/env paths need a confirmed email
   const list = (name: string) => (Deno.env.get(name) || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
   if ([...list(envName), ...list("STAFF_ADMIN_EMAILS")].includes(email)) return true;
   const hit = staffCache.get(email);
-  if (hit && Date.now() - hit.at < 30_000) return hit.ok;
+  if (hit && Date.now() - hit.at < 5_000) return hit.ok;
   const { data, error } = await supa.from("staff_access").select("email").eq("email", email).maybeSingle();
   if (error) { console.error("staff_access lookup failed:", error.message); return false; }
   const ok = !!data;

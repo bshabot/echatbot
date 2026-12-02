@@ -8,9 +8,10 @@
 //   - STAFF_ADMIN_EMAILS    (env, comma separated; the one-time bootstrap of the first admin(s))
 //   - JWT app_metadata.role of "staff" or "admin" (app_metadata is server-controlled only)
 //   - a row in public.staff_access for their lowercased email (managed in Settings > Staff access)
+// The user must also have a CONFIRMED email (email_confirmed_at), whichever way they qualify.
 // If the staff_access lookup errors, the user is denied.
 
-const CACHE_MS = 30000;
+const CACHE_MS = 5000;
 const cache = new Map(); // email -> { at, row } (row is null when the email has no staff_access row)
 
 const lowerEmail = (u) => String(u?.email || "").trim().toLowerCase();
@@ -31,8 +32,8 @@ export function clearStaffCache(email) {
 }
 
 // The staff_access row for an email, or null. THROWS when the lookup fails (callers deny).
-async function staffRow(email, env, fetchImpl) {
-  const hit = cache.get(email);
+async function staffRow(email, env, fetchImpl, fresh = false) {
+  const hit = fresh ? null : cache.get(email);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.row;
   const url = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || "").replace(/\/+$/, "");
   const key = env.SUPABASE_SERVICE_ROLE_KEY || "";
@@ -58,13 +59,14 @@ export function isStaffUser(u, env = process.env) {
 }
 
 // Admin of the staff list: STAFF_ADMIN_EMAILS or staff_access.role = 'admin'. Fails closed.
-export async function isStaffAdmin(u, env = process.env, fetchImpl = fetch) {
+// `fresh` skips the lookup cache (the staff-admin function re-reads the table on every call).
+export async function isStaffAdmin(u, env = process.env, fetchImpl = fetch, fresh = false) {
   if (!u?.id) return false;
   const email = lowerEmail(u);
   if (!email) return false;
   if (envAdminEmails(env).includes(email)) return true;
   try {
-    return (await staffRow(email, env, fetchImpl))?.role === "admin";
+    return (await staffRow(email, env, fetchImpl, fresh))?.role === "admin";
   } catch {
     return false;
   }
@@ -81,7 +83,7 @@ export async function requireStaff(req, env = process.env, fetchImpl = fetch) {
     });
     if (!r.ok) return null;
     const u = await r.json();
-    if (!u?.id) return null;
+    if (!u?.id || !(u.email_confirmed_at || u.confirmed_at)) return null; // unconfirmed email: deny
     if (isStaffUser(u, env)) return u;
     const email = lowerEmail(u);
     if (!email) return null;
