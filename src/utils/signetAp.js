@@ -411,10 +411,10 @@ export const MISSING_RED = 14;
 export const ageLevel = (days) => (days >= MISSING_RED ? "red" : days >= MISSING_YELLOW ? "yellow" : "ok");
 
 /** QB invoices with no line in Signet data. linked: Map(signet vendor_invoice → QB num) from Mark matched. */
-export function buildMissingFromSignet({ qb, signet, today, linked = new Map() }) {
+export function buildMissingFromSignet({ qb, signet, today, linked = new Map(), from = null }) {
   const have = new Set(signet.filter((s) => s.type !== "CREDIT").map((s) => s.vendor_invoice));
   for (const qnum of linked.values()) have.add(qnum);
-  return qb.filter((q) => !have.has(q.num) && q.date)
+  return qb.filter((q) => !have.has(q.num) && q.date && (!from || toIso(q.date) >= from))
     .map((q) => {
       const days = Math.max(0, daysBetween(today, toIso(q.date)));
       return { num: q.num, po: q.po || "", amount: q.amount, date: toIso(q.date), days, level: ageLevel(days) };
@@ -434,7 +434,7 @@ export const issueKey = (type, ref) => `issue:${type}:${ref}`;
  * qbFrom: start of the QB pull — Signet lines posted before it are not compared (QB side would be missing).
  * linked: Map(signet vendor_invoice → QB invoice num) from "Mark matched".
  */
-export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, linked = new Map() }) {
+export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFrom = null, linked = new Map() }) {
   const issues = [];
   const qbByNum = qb ? new Map(qb.map((q) => [q.num, q])) : null;
   const billable = signet.filter(isBillableInvoice);
@@ -462,7 +462,7 @@ export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, linked = 
     if (r.status === "PAID" && diff < 0) issues.push({ key: issueKey("paid_short", r.vendor_invoice), type: "paid_short", ...base });
     else issues.push({ key: issueKey("amount_diff", r.vendor_invoice), type: "amount_diff", paid: r.status === "PAID", direction: diff < 0 ? "less" : "more", ...base });
   }
-  for (const m of buildMissingFromSignet({ qb, signet, today, linked })) {
+  for (const m of buildMissingFromSignet({ qb, signet, today, linked, from: missingFrom })) {
     if (m.days < MISSING_YELLOW) continue;
     issues.push({ key: issueKey("missing", m.num), type: "missing", ref: m.num, po: m.po, qbAmount: m.amount, date: m.date, days: m.days, level: m.level });
   }

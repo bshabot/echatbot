@@ -10,10 +10,12 @@ import { fetchQbArTxns, fetchQbPayments, findCreditMemo, findPayment, findSalesO
 import { creditRefsToLookUp, idempotencyKeyForPayment, isRunPosted, paymentLogText, savedFieldsAfterPayment } from "../../utils/signetQbPayment";
 import { memoEditSaved, AUTO_CAP, autoCmNumber, buildCreditMemoPayload, duplicateState, groupSkipped, idempotencyKeyFor, planAutoPost, runAutoPost, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
 import {
-  parseSignetExport, diffSignetRows, derivePaymentRuns, deriveDeductions, planDeductionWrites, planRunWrites, qbInvoicesFrom, qbWindowStart, splitByDataStart, DATA_START, applyDataStart,
+  parseSignetExport, diffSignetRows, derivePaymentRuns, deriveDeductions, planDeductionWrites, planRunWrites, addDays, qbInvoicesFrom, qbWindowStart, splitByDataStart, DATA_START, applyDataStart,
 } from "../../utils/signetAp";
 import { statusChange } from "../../utils/signetApView";
 
+export const QB_PULL_DAYS = 400; // coverage: Signet lines posted since DATA_START are compared
+export const QB_PULL_BUFFER_DAYS = 180; // the QB pull starts this far before DATA_START: Signet posts some invoices months after the QB invoice date
 export const QB_DAYS = 150; // how far back the QB pull reaches (Signet lines older than this aren't compared)
 export const localToday = () => new Date().toLocaleDateString("en-CA");
 
@@ -90,7 +92,7 @@ export default function useSignetAp() {
     setQb((q) => ({ ...q, status: "loading", error: null }));
     try {
       const today = localToday();
-      const res = await fetchQbArTxns({ settings, dateFrom: qbWindowStart(today, QB_DAYS), dateTo: today });
+      const res = await fetchQbArTxns({ settings, dateFrom: addDays(DATA_START, -QB_PULL_BUFFER_DAYS), dateTo: today }); // matched by invoice number, so the QB invoice date may be well before the Signet posting date
       setQb((q) => ({ ...q, status: "ok", invoices: qbInvoicesFrom(res.rows), error: null }));
       await loadQbPayments();
     } catch (e) {

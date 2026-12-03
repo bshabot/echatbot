@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import usePersistedState from "../Hooks/usePersistedState";
-import useSignetAp, { QB_DAYS, localToday } from "../components/SignetAp/useSignetAp";
+import useSignetAp, { QB_DAYS, QB_PULL_DAYS, localToday } from "../components/SignetAp/useSignetAp";
 import PaymentsTab from "../components/SignetAp/PaymentsTab";
 import ChargebacksTab from "../components/SignetAp/ChargebacksTab";
 import IssuesTab, { issueRowCounts } from "../components/SignetAp/IssuesTab";
@@ -20,7 +20,8 @@ export default function InvoiceMatch() {
   const [tab, setTab] = usePersistedState("signetap.tab", "payments", (v) => TABS.includes(v));
   const [compare, setCompare] = useState(false);
   const today = localToday();
-  const qbFrom = qbWindowStart(today, QB_DAYS);
+  const qbFrom = qbWindowStart(today, QB_PULL_DAYS);
+  const missingFrom = qbWindowStart(today, QB_DAYS); // "Signet doesn't have it" only looks at recent QB invoices
   const { rows, notes, qb } = sa;
 
   const runs = useMemo(() => {
@@ -28,11 +29,11 @@ export default function InvoiceMatch() {
     return derivePaymentRuns(rows).map((r) => { const x = st.get(r.sap_payment_no); return { ...r, status: x?.status || "new", approved_by: x?.approved_by, approved_at: x?.approved_at, qb_txn_id: x?.qb_txn_id, qb_payment_ref: x?.qb_payment_ref, qb_payment_amount: x?.qb_payment_amount }; });
   }, [rows, sa.runs]);
   const linked = useMemo(() => linkedRefsFrom(notes), [notes]);
-  const issues = useMemo(() => buildInvoiceIssues({ signet: rows, qb: qb.invoices, today, qbFrom, linked }), [rows, qb.invoices, today, qbFrom, linked]);
+  const issues = useMemo(() => buildInvoiceIssues({ signet: rows, qb: qb.invoices, today, qbFrom, missingFrom, linked }), [rows, qb.invoices, today, qbFrom, missingFrom, linked]);
   const openIssues = useMemo(() => issueRowCounts(issues, notes).open, [issues, notes]);
   const newGroups = useMemo(() => sa.deductions.filter((d) => d.status === "new" && !isInQb(d)).length, [sa.deductions]);
   const upcoming = useMemo(() => buildUpcoming(rows, { today }), [rows, today]);
-  const missing = useMemo(() => (qb.invoices ? buildMissingFromSignet({ qb: qb.invoices, signet: rows, today, linked }) : null), [qb.invoices, rows, today, linked]);
+  const missing = useMemo(() => (qb.invoices ? buildMissingFromSignet({ qb: qb.invoices, signet: rows, today, linked, from: missingFrom }) : null), [qb.invoices, rows, today, linked, missingFrom]);
   const rowsByVim = useMemo(() => new Map(rows.map((r) => [r.vim_invoice, r])), [rows]);
   const upd = useMemo(() => lastUpdated(rows), [rows]);
 
@@ -56,7 +57,7 @@ export default function InvoiceMatch() {
             {sa.busy === "upload" ? "Saving…" : "Upload export"}
             <input type="file" accept=".xlsx,.xls" className="hidden" onChange={onFile} />
           </label>
-          <button onClick={sa.fetchQb} disabled={qb.status === "loading"} className={link} title={`Pulls QuickBooks invoices from the last ${QB_DAYS} days (office network)`}>
+          <button onClick={sa.fetchQb} disabled={qb.status === "loading"} className={link} title={`Pulls QuickBooks invoices back to the start of the Signet data (office network)`}>
             {qb.status === "loading" ? "Pulling QB…" : qb.status === "ok" ? "Refresh QB" : qb.status === "error" ? "QB not reachable, retry" : qb.status === "off" ? "QB is off (Settings)" : "Load QB"}
           </button>
           <button onClick={() => setCompare(!compare)} className={link}>{compare ? "Back to Payments" : "Compare report"}</button>
