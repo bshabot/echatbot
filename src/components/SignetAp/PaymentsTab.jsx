@@ -2,8 +2,8 @@ import { Fragment, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import usePersistedState from "../../Hooks/usePersistedState";
 import { buildRunView, appliedGap, DEDUCTION_LABEL } from "../../utils/signetAp";
-import { runSentence, buildRunSummary, comingUpLines, fmtMd, firstName, hiddenRepaymentsAll, hiddenText, repaymentsComing, repaymentsComingGroups } from "../../utils/signetApView";
-import { Chip, btnPrimary, cardCls, headCls, money, rowCls, TH, THEAD } from "./ui";
+import { runSentence, buildRunSummary, comingUpLines, fmtMd, firstName, hiddenRepaymentsAll, hiddenText, repaymentsComing } from "../../utils/signetApView";
+import { Chip, SearchBox, btnPrimary, cardCls, headCls, money, rowCls, textMatches, TH, THEAD } from "./ui";
 import { UpcomingDetail } from "./UpcomingTab";
 import QbPaymentDialog from "./QbPaymentDialog";
 import { isRunPosted, matchRunPayments, planPayment, seenText } from "../../utils/signetQbPayment";
@@ -30,7 +30,7 @@ function RunLines({ v, why }) {
   const chk = v.qbChecked ? appliedGap(v.header.net_paid, v.applied) : null;
   const L = (l) => (
     <>
-      <td className={TH}>{l.vendor_invoice}</td><td className={TH}>{l.po_number}</td>
+      <td className={TH}>{l.vendor_invoice}</td><td className={TH}>{l.po_number}</td><td className={`${TH} text-gray-500`} title="Signet posting date">{fmtMd(l.posting_date) || "-"}</td>
     </>
   );
   return (
@@ -57,7 +57,7 @@ function RunLines({ v, why }) {
 
       <Section title="Short invoices" count={v.short.length} total={v.short.reduce((a, x) => a + x.diff, 0)} tone={v.short.length ? "red" : "gray"} defaultOpen note="Signet paid less than QB">
         <table className="w-full text-sm">
-          <thead className={THEAD}><tr><th className={TH}>Invoice</th><th className={TH}>PO</th><th className={`${TH} text-right`}>QB</th><th className={`${TH} text-right`}>Signet</th><th className={`${TH} text-right`}>Short by</th></tr></thead>
+          <thead className={THEAD}><tr><th className={TH}>Invoice</th><th className={TH}>PO</th><th className={TH}>Posted</th><th className={`${TH} text-right`}>QB</th><th className={`${TH} text-right`}>Signet</th><th className={`${TH} text-right`}>Short by</th></tr></thead>
           <tbody>{v.short.map((x) => <tr key={x.line.vim_invoice} className="border-t">{L(x.line)}<td className={`${TH} text-right`}>{money(x.qb)}</td><td className={`${TH} text-right`}>{money(x.signet)}</td><td className={`${TH} text-right text-red-700`}>{money(x.diff)}</td></tr>)}</tbody>
         </table>
       </Section>
@@ -161,29 +161,17 @@ function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle, qb
 
 function RepaymentsComing({ list }) {
   const [open, setOpen] = useState(false);
-  const [openG, setOpenG] = useState(null);
   const line = (r) => (
     <Fragment key={r.vim}>
-      <span>{r.reference}{r.po ? ` · PO ${r.po}` : ""} · due {fmtMd(r.due) || "?"}</span><span className="text-right tabular-nums">{money(r.amount)}</span>
+      <span>{r.reference}{r.po ? ` · PO ${r.po}` : ""} · posted {fmtMd(r.posted) || "?"} · due {fmtMd(r.due) || "?"}</span><span className="text-right tabular-nums">{money(r.amount)}</span>
     </Fragment>
   );
-  const many = list.length > 6;
   return (
     <div className="text-sm">
       <button onClick={() => setOpen(!open)} className="min-h-[44px] text-[13px] text-[#1d4ed8] underline">Repayments coming · {money(list.reduce((a, r) => a + r.amount, 0))} ({list.length})</button>
       {open && (
         <div className="grid grid-cols-[1fr_140px] gap-y-1.5">
-          {!many && list.map(line)}
-          {many && repaymentsComingGroups(list).map((g) => {
-            const k = `${g.po}|${g.type}`;
-            return (
-              <Fragment key={k}>
-                <button onClick={() => setOpenG(openG === k ? null : k)} className="text-left underline decoration-dotted">{g.label} · {g.count} chargebacks · due {fmtMd(g.due) || "?"}</button>
-                <span className="text-right tabular-nums">{money(g.total)}</span>
-                {openG === k && <div className="col-span-full grid grid-cols-[1fr_140px] gap-y-1.5 pl-4 text-[13px] text-[#4b5563]">{g.items.map(line)}</div>}
-              </Fragment>
-            );
-          })}
+          {list.map(line)}
         </div>
       )}
     </div>
@@ -244,6 +232,7 @@ function Missing({ missing, qb }) {
 export default function PaymentsTab({ rows, runs, deductions, qb, qbFrom, linked, upcoming, missing, today, qbEnabled, paymentPost }) {
   const [open, setOpen] = usePersistedState("signetap.run", null);
   const [limit, setLimit] = useState(10);
+  const [q, setQ] = useState("");
   const hidden = useMemo(() => hiddenRepaymentsAll(rows, deductions), [rows, deductions]);
   const rowsByVim = useMemo(() => new Map(rows.map((r) => [r.vim_invoice, r])), [rows]);
   const byRun = useMemo(() => {
@@ -251,17 +240,21 @@ export default function PaymentsTab({ rows, runs, deductions, qb, qbFrom, linked
     for (const r of rows) if (r.sap_payment_no) (m.get(r.sap_payment_no) || m.set(r.sap_payment_no, []).get(r.sap_payment_no)).push(r);
     return m;
   }, [rows]);
+  const shownRuns = useMemo(() => runs.filter((r) => textMatches([r.sap_payment_no, r.payment_date, r.net_paid, r.status, (byRun.get(r.sap_payment_no) || []).map((l) => [l.vendor_invoice, l.po_number, l.posting_date, l.amount, l.vim_invoice])], q)), [runs, byRun, q]);
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2.5">
-        <h2 className="text-[15px] font-semibold">Paid by Signet</h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-[15px] font-semibold">Paid by Signet</h2>
+          <SearchBox value={q} onChange={(v) => { setQ(v); setLimit(10); }} label="Search payments" placeholder="Search payment #, invoice, PO, amount, date…" />
+        </div>
         <div className={`${GRID} ${headCls}`}><span>Paid</span><span>Signet payment</span><span>What&apos;s in it</span><span className="text-right">Net paid</span><span /></div>
-        {!runs.length && <div className="py-6 text-center text-gray-400">No payment runs yet. Upload the Signet export.</div>}
-        {runs.slice(0, limit).map((r) => (
+        {!shownRuns.length && <div className="py-6 text-center text-gray-400">{q.trim() ? "No payments match this search." : "No payment runs yet. Upload the Signet export."}</div>}
+        {shownRuns.slice(0, limit).map((r) => (
           <RunRow key={r.sap_payment_no} run={r} lines={byRun.get(r.sap_payment_no) || []} deductions={deductions} qb={qb} qbFrom={qbFrom} linked={linked} qbEnabled={qbEnabled} paymentPost={paymentPost}
             open={open === r.sap_payment_no} onToggle={() => setOpen(open === r.sap_payment_no ? null : r.sap_payment_no)} />
         ))}
-        {runs.length > limit && <button onClick={() => setLimit(limit + 15)} className="min-h-[44px] self-start text-sm text-[#1d4ed8] underline">Show older payments ({runs.length - limit} more)</button>}
+        {shownRuns.length > limit && <button onClick={() => setLimit(limit + 15)} className="min-h-[44px] self-start text-sm text-[#1d4ed8] underline">Show older payments ({shownRuns.length - limit} more)</button>}
       </div>
       {hidden.count > 0 && <p className="text-xs text-[#4b5563]">{hiddenText(hidden.count)}, {money(hidden.amount)} in total across the loaded payments.</p>}
       <div className="grid grid-cols-2 gap-4">

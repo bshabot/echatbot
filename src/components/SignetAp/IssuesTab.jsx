@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import usePersistedState from "../../Hooks/usePersistedState";
 import { ISSUE_LABEL, splitIssues } from "../../utils/signetAp";
 import { fmtMd, groupIssues } from "../../utils/signetApView";
-import { MemoBox, PostButton, SubTabs, ViewSwitch, btnDanger, btnOutline, headCls, money, rowCls } from "./ui";
+import { MemoBox, PostButton, SearchBox, SubTabs, btnDanger, btnOutline, headCls, money, rowCls, textMatches } from "./ui";
 
 const SUBS = ["open", "disputed", "done"];
-const GRID = "grid grid-cols-[170px_170px_110px_110px_110px_minmax(0,1fr)_240px] gap-3.5";
+const GRID = "grid grid-cols-[170px_170px_70px_110px_110px_110px_minmax(0,1fr)_240px] gap-3.5";
 const MUTED = "text-[#4b5563]";
 
 function detailLine(r) {
@@ -42,6 +42,7 @@ function Row({ r, notes, onSave, sub }) {
       <div className={`${GRID} items-center py-2.5 text-sm`}>
         <span className="font-medium">{ISSUE_LABEL[r.type]}</span>
         <span className="flex flex-col gap-0.5"><span>{title}</span><span className={`text-xs ${d.hot ? "font-semibold text-[#9a3412]" : MUTED}`}>{d.text}</span></span>
+        <span className={MUTED} title="Signet posting date">{fmtMd(r.posted) || "-"}</span>
         <span className={`text-right tabular-nums ${r.type === "not_in_qb" ? MUTED : ""}`}>{r.type === "not_in_qb" ? "No match" : r.qbAmount != null ? money(r.qbAmount) : ""}</span>
         <span className={`text-right tabular-nums ${r.type === "missing" ? MUTED : ""}`}>{r.type === "missing" ? "Not there" : r.signetAmount != null ? money(r.signetAmount) : ""}</span>
         <span className="text-right font-semibold tabular-nums text-[#9a3412]">{r.diff ? money(r.diff) : ""}</span>
@@ -67,18 +68,19 @@ function Row({ r, notes, onSave, sub }) {
   );
 }
 
-/** Row count per sub-tab (grouped rows, as shown). Used for the tab badge too. */
-export function issueRowCounts(issues, notes, grouped = true) {
+/** One row per issue, per sub-tab. Used for the tab badge too. */
+export function issueRowCounts(issues, notes) {
   const s = splitIssues(issues, notes);
-  const g = { grouped };
+  const g = { grouped: false };
   const rows = { open: groupIssues(s.open, g), disputed: groupIssues(s.disputed, g), done: groupIssues(s.done, g) };
   return { rows, open: rows.open.length, disputed: rows.disputed.length, done: rows.done.length };
 }
 
-export default function IssuesTab({ issues, notes, qb, onSave, view = "grouped", onView }) {
+export default function IssuesTab({ issues, notes, qb, onSave }) {
   const [sub, setSub] = usePersistedState("signetap.issues.sub", "open", (v) => SUBS.includes(v));
-  const c = issueRowCounts(issues, notes, view !== "lines");
-  const list = c.rows[sub];
+  const [q, setQ] = useState("");
+  const c = issueRowCounts(issues, notes);
+  const list = useMemo(() => c.rows[sub].filter((r) => textMatches([ISSUE_LABEL[r.type], r.type, r.refs, r.po, r.posted, r.payDate, r.due, r.qbAmount, r.signetAmount, r.diff, r.items.map((i) => notes[i.key]?.note || notes[`invoice:${i.ref}`]?.note)], q)), [c.rows, sub, q, notes]);
   return (
     <div className="flex flex-col gap-6">
       {qb.status !== "ok" && (
@@ -87,13 +89,13 @@ export default function IssuesTab({ issues, notes, qb, onSave, view = "grouped",
         </div>
       )}
       <div className="flex flex-wrap items-center gap-3"><SubTabs value={sub} onChange={setSub} items={[{ id: "open", label: "Open", count: c.open }, { id: "disputed", label: "Disputed" }, { id: "done", label: "Done" }]} />
-        <ViewSwitch value={view} onChange={onView} />
+        <SearchBox value={q} onChange={setQ} label="Search invoice issues" placeholder="Search invoice, PO, issue, memo, amount, date…" />
       </div>
       <div className="overflow-x-auto">
-        <div className="min-w-[1100px]">
-          <div className={`${GRID} ${headCls}`}><span>Issue</span><span>Invoice</span><span className="text-right">QuickBooks</span><span className="text-right">Signet</span><span className="text-right">Difference</span><span>Memo</span><span /></div>
+        <div className="min-w-[1170px]">
+          <div className={`${GRID} ${headCls}`}><span>Issue</span><span>Invoice</span><span>Posted</span><span className="text-right">QuickBooks</span><span className="text-right">Signet</span><span className="text-right">Difference</span><span>Memo</span><span /></div>
           {list.map((r) => <Row key={r.id} r={r} notes={notes} onSave={onSave} sub={sub} />)}
-          {!list.length && <div className="py-8 text-center text-gray-400">Nothing here.</div>}
+          {!list.length && <div className="py-8 text-center text-gray-400">{q.trim() ? "No issues match this search." : "Nothing here."}</div>}
         </div>
       </div>
     </div>

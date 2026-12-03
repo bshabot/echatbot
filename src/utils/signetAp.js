@@ -444,7 +444,7 @@ export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, linked = 
     if (!r.net_due_date) continue;
     const days = daysBetween(today, r.net_due_date);
     if (days > PAST_DUE_DAYS) {
-      issues.push({ key: issueKey("past_due", r.vendor_invoice), type: "past_due", ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || "", signetAmount: r.amount, date: r.net_due_date, days, level: days >= MISSING_RED ? "red" : "yellow" });
+      issues.push({ key: issueKey("past_due", r.vendor_invoice), type: "past_due", ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || "", signetAmount: r.amount, date: r.net_due_date, posted: r.posting_date || null, days, level: days >= MISSING_RED ? "red" : "yellow" });
     }
   }
   if (!qbByNum) return issues;
@@ -453,12 +453,12 @@ export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, linked = 
     const q = qbByNum.get(linked.get(r.vendor_invoice) || r.vendor_invoice);
     if (!q) {
       if (linked.has(r.vendor_invoice)) continue;
-      issues.push({ key: issueKey("not_in_qb", r.vendor_invoice), type: "not_in_qb", ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || "", signetAmount: r.amount, date: r.posting_date, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null });
+      issues.push({ key: issueKey("not_in_qb", r.vendor_invoice), type: "not_in_qb", ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || "", signetAmount: r.amount, date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null });
       continue;
     }
     const diff = r2(r.amount - q.amount);
     if (Math.abs(diff) <= TOL) continue;
-    const base = { ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || q.po || "", qbAmount: q.amount, signetAmount: r.amount, diff, date: r.posting_date, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null };
+    const base = { ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || q.po || "", qbAmount: q.amount, signetAmount: r.amount, diff, date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null };
     if (r.status === "PAID" && diff < 0) issues.push({ key: issueKey("paid_short", r.vendor_invoice), type: "paid_short", ...base });
     else issues.push({ key: issueKey("amount_diff", r.vendor_invoice), type: "amount_diff", paid: r.status === "PAID", direction: diff < 0 ? "less" : "more", ...base });
   }

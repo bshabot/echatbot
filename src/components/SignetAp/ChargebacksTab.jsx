@@ -1,13 +1,14 @@
 import { Fragment, useMemo, useState } from "react";
 import usePersistedState from "../../Hooks/usePersistedState";
 import { sum, DEDUCTION_LABEL } from "../../utils/signetAp";
-import { closedInfo, disputedSubtitle, filterDeductions, fmtMd, fmtMdy, forText, groupByPoType, isInQb, lineItemRows, markDoneConfirm, pruneSelection, qbLineInfo, repaymentLine, repaymentsComing, repaymentsSubtitle, selectionState, toggleItems } from "../../utils/signetApView";
+import { closedInfo, disputedSubtitle, filterDeductions, fmtMd, fmtMdy, forText, isInQb, lineItemRows, markDoneConfirm, pruneSelection, qbLineInfo, repaymentLine, repaymentsComing, repaymentsSubtitle, selectionState, toggleItems } from "../../utils/signetApView";
 import { repaymentEligibility } from "../../utils/signetQbPost";
 import QbPostDialog from "./QbPostDialog";
 import QbMemoDialog from "./QbMemoDialog";
-import { Chip, MemoBox, SubTabs, ViewSwitch, btnDanger, btnOutline, btnPrimary, cardCls, headCls, money, rowCls } from "./ui";
+import { Chip, MemoBox, SearchBox, SubTabs, btnDanger, btnOutline, btnPrimary, cardCls, headCls, money, rowCls } from "./ui";
 
-const SUBS = ["new", "disputed", "done"];
+// Flow: Not in QB (status new, no credit memo) -> Unknown (in QB, still not closed) -> Done once fixed (Mark done). Disputed is separate.
+const SUBS = ["new", "unknown", "disputed", "done"];
 const DONE_LABEL = { repaid: "Closed · repaid", added_to_qb: "Closed · added to QB", history: "Closed · old, repaid", manual: "Closed · marked done" };
 const doneLabel = (d) => DONE_LABEL[d.done_reason || "manual"] || d.done_reason; // done_reason is empty when a person marked it done
 const comingOf = (d) => d.status !== "done" && !!d.repayment_vim_invoice;
@@ -61,7 +62,7 @@ function Flags({ items, dedByVim }) {
   );
 }
 
-function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qbEnabled, onAdd, onRepay, onEditMemo, selectable, selected, onToggle }) {
+function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onMarkDone, onNote, qbEnabled, onAdd, onRepay, onEditMemo, selectable, selected, onToggle }) {
   const [open, setOpen] = useState(false);
   const [det, setDet] = useState(null);
   const single = g.count === 1;
@@ -85,7 +86,8 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qb
           {sub === "done" ? <><Chip tone="green" title={closed.title}>{"✓ "}{closed.text}</Chip><button onClick={() => onDispute(g.items)} className={btnDanger} title="We are contesting this back to Signet. It moves to Disputed.">Dispute</button></> : (
             <>
               {!allInQb && <span title={qbEnabled ? "Preview, then create one credit memo per chargeback in QuickBooks" : OFF_TIP} className="inline-block"><button disabled={!qbEnabled} onClick={() => onAdd(g.items)} className={`${btnPrimary} px-4 disabled:cursor-not-allowed disabled:opacity-40`}>Add to QB</button></span>}
-              {sub === "new" && <button onClick={() => onDispute(g.items)} className={btnDanger}>Dispute</button>}
+              {(sub === "new" || sub === "unknown") && <button onClick={() => onDispute(g.items)} className={btnDanger}>Dispute</button>}
+              {sub === "unknown" && <button onClick={() => onMarkDone(g.items)} className={btnOutline} title="Fixed: close it">Mark done</button>}
               {sub === "disputed" && <button onClick={() => onUndispute(g.items)} className={btnOutline} title="Take the dispute back: the chargeback returns to New">Back to New</button>}
             </>
           )}
@@ -110,7 +112,7 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onNote, qb
   );
 }
 
-export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUndispute, onNote, onMarkDone, qbEnabled = false, onQbPreview, onQbCreate, memoEdit, view = "grouped", onView }) {
+export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUndispute, onNote, onMarkDone, qbEnabled = false, onQbPreview, onQbCreate, memoEdit }) {
   const [sub, setSub] = usePersistedState("signetap.cb.sub", "new", (v) => SUBS.includes(v));
   const [q, setQ] = useState("");
   const [limit, setLimit] = useState(150);
@@ -123,10 +125,9 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
   const dedByVim = useMemo(() => new Map(deductions.map((d) => [d.vim_invoice, d])), [deductions]);
   const shown = useMemo(() => filterDeductions(deductions, q), [deductions, q]); // the search filters the lists AND the cards
   const filtered = q.trim() !== "";
-  const by = useMemo(() => ({ new: shown.filter((d) => d.status === "new"), disputed: shown.filter((d) => d.status === "disputed"), done: shown.filter((d) => d.status === "done") }), [shown]);
-  const lines = view === "lines";
-  const arrange = useMemo(() => (items) => (lines ? lineItemRows(items, (d) => rowsByVim.get(d.vim_invoice)?.posting_date) : groupByPoType(items)), [lines, rowsByVim]);
-  const groups = useMemo(() => ({ new: arrange(by.new), disputed: arrange(by.disputed) }), [by, arrange]);
+  const by = useMemo(() => ({ new: shown.filter((d) => d.status === "new" && !isInQb(d)), unknown: shown.filter((d) => d.status === "new" && isInQb(d)), disputed: shown.filter((d) => d.status === "disputed"), done: shown.filter((d) => d.status === "done") }), [shown]);
+  const arrange = useMemo(() => (items) => lineItemRows(items, (d) => rowsByVim.get(d.vim_invoice)?.posting_date), [rowsByVim]);
+  const groups = useMemo(() => ({ new: arrange(by.new), unknown: arrange(by.unknown), disputed: arrange(by.disputed) }), [by, arrange]);
   const coming = useMemo(() => repaymentsComing(shown, rowsByVim), [shown, rowsByVim]);
   const list = useMemo(() => {
     return sub !== "done" ? groups[sub] : arrange(by.done);
@@ -144,25 +145,22 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid grid-cols-3 gap-4">
-        <Card label={`New, not handled${filtered ? " (filtered)" : ""}`} value={money(sum(by.new, (d) => d.amount))} sub={lines ? `${groups.new.length} line items` : `${groups.new.length} groups`} />
+      <div className="grid grid-cols-4 gap-4">
+        <Card label={`Not in QB${filtered ? " (filtered)" : ""}`} value={money(sum(by.new, (d) => d.amount))} sub={`${groups.new.length} line items`} />
+        <Card label={`Unknown${filtered ? " (filtered)" : ""}`} value={money(sum(by.unknown, (d) => d.amount))} sub={`${groups.unknown.length} in QB, not closed`} />
         <Card label={`Disputed${filtered ? " (filtered)" : ""}`} value={money(sum(by.disputed, (d) => d.amount))} sub={disputedSubtitle(by.disputed)} />
         <Card label={`Repayment coming${filtered ? " (filtered)" : ""}`} value={money(sum(coming, (r) => r.amount))} sub={repaymentsSubtitle(coming)} />
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <SubTabs value={sub} onChange={(v) => { setSub(v); setLimit(150); }} items={[{ id: "new", label: "New", count: groups.new.length }, { id: "disputed", label: "Disputed", count: groups.disputed.length }, { id: "done", label: "Done" }]} />
-        <ViewSwitch value={view} onChange={(v) => { onView(v); setLimit(150); }} />
-        <div className="relative">
-          <input value={q} onChange={(e) => { setQ(e.target.value); setLimit(150); }} aria-label="Search chargebacks" placeholder="Search reference, PO, type, SKU, memo, amount…" className="min-h-[44px] w-96 rounded-lg border border-[#d1d5db] px-3 pr-9 text-sm" />
-          {q && <button onClick={() => setQ("")} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 px-1.5 text-lg leading-none text-[#4b5563] hover:text-[#111827]">&times;</button>}
-        </div>
+        <SubTabs value={sub} onChange={(v) => { setSub(v); setLimit(150); }} items={[{ id: "new", label: "Not in QB", count: groups.new.length }, { id: "unknown", label: "Unknown", count: groups.unknown.length }, { id: "disputed", label: "Disputed", count: groups.disputed.length }, { id: "done", label: "Done" }]} />
+        <SearchBox value={q} onChange={(v) => { setQ(v); setLimit(150); }} label="Search chargebacks" placeholder="Search reference, PO, type, SKU, memo, amount…" />
       </div>
       {filtered && <div className="-mt-3 text-[13px] text-[#4b5563]">Filtered by &quot;{q.trim()}&quot;: the totals above and the lists show only matching chargebacks.</div>}
       {selectable && selected.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#d1d5db] bg-[#f9fafb] px-4 py-2 text-sm">
           <span className="font-semibold">{selected.length} selected</span>
           <button onClick={askMarkDone} className={btnOutline}>Mark done</button>
-          {sub === "new" && <button onClick={async () => { await onDispute(selected); setSel(new Set()); }} className={btnDanger}>Dispute</button>}
+          {(sub === "new" || sub === "unknown") && <button onClick={async () => { await onDispute(selected); setSel(new Set()); }} className={btnDanger}>Dispute</button>}
           {sub === "disputed" && <button onClick={async () => { await onUndispute(selected); setSel(new Set()); }} className={btnOutline}>Back to New</button>}
           <span title={qbEnabled ? "Preview, then create one credit memo per selected chargeback that is not in QuickBooks yet" : OFF_TIP} className="inline-block">
             <button disabled={!qbEnabled || selected.every(isInQb)} onClick={() => addCm(selected)} className={`${btnPrimary} px-4 disabled:cursor-not-allowed disabled:opacity-40`}>Add to QB</button>
@@ -179,9 +177,9 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
       )}
       <div className="overflow-x-auto">
         <div className="min-w-[1150px]">
-          <div className={`${gridOf(selectable)} ${headCls}`}>{selectable && <Check state={selectionState(selection, listItems)} onChange={() => onToggle(listItems)} label="Select all shown" />}<span>Type / for</span><span>PO</span><span className="text-right">Amount</span><span>Date</span><span>Memo</span><span /></div>
-          {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onUndispute={onUndispute} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} onEditMemo={setMemoDlg} />)}
-          {!list.length && <div className="py-8 text-center text-gray-400">{filtered ? "No chargebacks match this search." : sub === "new" ? "Nothing new. Everything is handled." : "Nothing here."}</div>}
+          <div className={`${gridOf(selectable)} ${headCls}`}>{selectable && <Check state={selectionState(selection, listItems)} onChange={() => onToggle(listItems)} label="Select all shown" />}<span>Type / for</span><span>PO</span><span className="text-right">Amount</span><span>Posted</span><span>Memo</span><span /></div>
+          {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onUndispute={onUndispute} onMarkDone={onMarkDone} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} onEditMemo={setMemoDlg} />)}
+          {!list.length && <div className="py-8 text-center text-gray-400">{filtered ? "No chargebacks match this search." : sub === "new" ? "Nothing waiting for QuickBooks." : sub === "unknown" ? "Nothing unknown." : "Nothing here."}</div>}
           {list.length > limit && <button onClick={() => setLimit(limit + 150)} className="mt-2 min-h-[44px] text-sm text-[#1d4ed8] underline">Show more ({list.length - limit} more rows)</button>}
         </div>
       </div>

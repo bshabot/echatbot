@@ -7,7 +7,7 @@ import IssuesTab, { issueRowCounts } from "../components/SignetAp/IssuesTab";
 import CompareTab from "../components/SignetAp/CompareTab";
 import { AutoPostBar, AutoPostConfirm, AutoPostSummary } from "../components/SignetAp/AutoPost";
 import { qbWindowStart, buildInvoiceIssues, buildMissingFromSignet, buildUpcoming, derivePaymentRuns, lastUpdated, linkedRefsFrom } from "../utils/signetAp";
-import { groupByPoType, updatedText } from "../utils/signetApView";
+import { isInQb, updatedText } from "../utils/signetApView";
 
 // Signet Invoice Match (route /invoice-match): Payments | Chargebacks | Invoice issues, laid out to Brian's mockups.
 // Logic: utils/signetAp.js + utils/signetApView.js (pure, tested). Data + writes: components/SignetAp/useSignetAp.js.
@@ -18,8 +18,6 @@ const TABS = ["payments", "chargebacks", "issues"];
 export default function InvoiceMatch() {
   const sa = useSignetAp();
   const [tab, setTab] = usePersistedState("signetap.tab", "payments", (v) => TABS.includes(v));
-  const [cbView, setCbView] = usePersistedState("signetap.cb.view", "grouped", (v) => v === "grouped" || v === "lines");
-  const [issuesView, setIssuesView] = usePersistedState("signetap.issues.view", "grouped", (v) => v === "grouped" || v === "lines");
   const [compare, setCompare] = useState(false);
   const today = localToday();
   const qbFrom = qbWindowStart(today, QB_DAYS);
@@ -31,8 +29,8 @@ export default function InvoiceMatch() {
   }, [rows, sa.runs]);
   const linked = useMemo(() => linkedRefsFrom(notes), [notes]);
   const issues = useMemo(() => buildInvoiceIssues({ signet: rows, qb: qb.invoices, today, qbFrom, linked }), [rows, qb.invoices, today, qbFrom, linked]);
-  const openIssues = useMemo(() => issueRowCounts(issues, notes, issuesView !== "lines").open, [issues, notes, issuesView]);
-  const newGroups = useMemo(() => { const n = sa.deductions.filter((d) => d.status === "new"); return cbView === "lines" ? n.length : groupByPoType(n).length; }, [sa.deductions, cbView]);
+  const openIssues = useMemo(() => issueRowCounts(issues, notes).open, [issues, notes]);
+  const newGroups = useMemo(() => sa.deductions.filter((d) => d.status === "new" && !isInQb(d)).length, [sa.deductions]);
   const upcoming = useMemo(() => buildUpcoming(rows, { today }), [rows, today]);
   const missing = useMemo(() => (qb.invoices ? buildMissingFromSignet({ qb: qb.invoices, signet: rows, today, linked }) : null), [qb.invoices, rows, today, linked]);
   const rowsByVim = useMemo(() => new Map(rows.map((r) => [r.vim_invoice, r])), [rows]);
@@ -80,8 +78,8 @@ export default function InvoiceMatch() {
           {sa.loaded && rows.length > 0 && (
             <>
               {tab === "payments" && <PaymentsTab rows={rows} runs={runs} deductions={sa.deductions} qb={qb} qbFrom={qbFrom} linked={linked} upcoming={upcoming} missing={missing} today={today} qbEnabled={sa.qbEnabled} paymentPost={{ loadPayments: sa.loadQbPayments, lookUp: sa.lookUpCreditMemos, preview: sa.previewPayment, create: sa.createPaymentInQb }} />}
-              {tab === "chargebacks" && <ChargebacksTab deductions={sa.deductions} rowsByVim={rowsByVim} onDispute={sa.disputeDeductions} onUndispute={sa.undisputeDeductions} onNote={sa.saveDeductionNote} onMarkDone={sa.markDone} qbEnabled={sa.qbEnabled} onQbPreview={sa.previewQb} onQbCreate={sa.createInQb} memoEdit={{ load: sa.loadCmForMemo, preview: sa.previewMemoEdit, update: sa.updateMemoInQb }} view={cbView} onView={setCbView} />}
-              {tab === "issues" && <IssuesTab issues={issues} notes={notes} qb={qb} onSave={sa.saveNoteRow} view={issuesView} onView={setIssuesView} />}
+              {tab === "chargebacks" && <ChargebacksTab deductions={sa.deductions} rowsByVim={rowsByVim} onDispute={sa.disputeDeductions} onUndispute={sa.undisputeDeductions} onNote={sa.saveDeductionNote} onMarkDone={sa.markDone} qbEnabled={sa.qbEnabled} onQbPreview={sa.previewQb} onQbCreate={sa.createInQb} memoEdit={{ load: sa.loadCmForMemo, preview: sa.previewMemoEdit, update: sa.updateMemoInQb }} />}
+              {tab === "issues" && <IssuesTab issues={issues} notes={notes} qb={qb} onSave={sa.saveNoteRow} />}
             </>
           )}
         </>

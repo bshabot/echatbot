@@ -20,7 +20,7 @@ function Bucket({ title, sub, count, total, tone, lines, children, defaultOpen =
           <table className="w-full text-sm"><tbody>
             {lines.map((l) => (
               <tr key={l.vim_invoice} className="border-t">
-                <td className={TH}>{l.vendor_invoice}</td><td className={TH}>{l.po_number}</td><td className={`${TH} text-gray-500`}>due {l.net_due_date || "?"}</td>
+                <td className={TH}>{l.vendor_invoice}</td><td className={TH}>{l.po_number}</td><td className={`${TH} text-gray-500`}>posted {l.posting_date || "?"}</td><td className={`${TH} text-gray-500`}>due {l.net_due_date || "?"}</td>
                 <td className={`${TH} text-right`}>{money(l.amount)}</td>
               </tr>
             ))}

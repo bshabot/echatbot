@@ -6,6 +6,7 @@ import usePersistedState from "../../Hooks/usePersistedState";
 import { useAlert } from "../Alerts/AlertContext";
 import { fetchQbArTxns, isQbEnabled } from "../../utils/qbClient";
 import { runMatch } from "../../utils/signetQbMatch";
+import { textMatches } from "./ui";
 
 // Signet vs QuickBooks: upload Signet's AP payment export (xlsx), pull QB
 // invoices + credit memos live (needs the office network, same as other QB
@@ -62,6 +63,7 @@ export default function CompareTab({ savedRows, notes, saveNote, setNoteStatus }
   const chips = tab === "invoices"
     ? ["equal", "under", "over", "pending", "no-signet-match", "not-in-qb", "ready"]
     : ["equal", "under", "over", "pending", "no-signet-match", "not-in-qb", "fee-not-in-qb", "ready"];
+  const [q, setQ] = useState("");
   const [sel, setSel] = useState(() => new Set()); // selected note_keys (this visit only)
   const setStatus = async (keys, status) => { if (await setNoteStatus(keys, status)) setSel(new Set()); };
   const toggle = (k) => setFilters((f) => (f.includes(k) ? f.filter((x) => x !== k) : [...f, k]));
@@ -74,8 +76,9 @@ export default function CompareTab({ savedRows, notes, saveNote, setNoteStatus }
       : [...result.chargebacks, ...result.chargebackSignetOnly];
     const on = filters.filter((k) => chips.includes(k));
     const key = (r) => `${tab === "invoices" ? "invoice" : "chargeback"}:${r.qb?.num || r.signet?.num}`;
-    return on.length ? all.filter((r) => on.includes(r.result) || (on.includes("ready") && notes[key(r)]?.status === "ready")) : all;
-  }, [result, tab, filters, notes]); // eslint-disable-line react-hooks/exhaustive-deps
+    const byChip = on.length ? all.filter((r) => on.includes(r.result) || (on.includes("ready") && notes[key(r)]?.status === "ready")) : all;
+    return byChip.filter((r) => textMatches([r.result, r.qb?.num, r.qb?.date, r.qb?.amount, r.qb?.po, r.qb?.memo, r.signet?.num, r.signet?.amount, r.signet?.po, r.signet?.status, fmtD(r.signet?.postingDate), fmtD(r.signet?.paymentDate), notes[key(r)]?.note], q));
+  }, [result, tab, filters, notes, q]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const exportXlsx = () => {
     const flat = (x) => ({
@@ -113,7 +116,8 @@ export default function CompareTab({ savedRows, notes, saveNote, setNoteStatus }
             {chips.map((k) => (
               <button key={k} onClick={() => toggle(k)} aria-pressed={filters.includes(k)} className={`rounded border px-2 py-1 text-xs ${filters.includes(k) ? `${CHIP[k]} ring-2 ring-gray-500 font-semibold` : "bg-white text-gray-400 border-gray-200"}`}>{filters.includes(k) ? "● " : "○ "}{k} · {count(k)}</button>
             ))}
-            <button onClick={resetView} className="ml-auto rounded border px-2 py-1 text-xs hover:bg-gray-50" title="Clear filters, back to Invoices, last 90 days">Reset view</button>
+            <input value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search compare report" placeholder="Search invoice, PO, memo, amount, date…" className="ml-auto min-h-[32px] w-72 rounded border px-2 text-xs" />
+            <button onClick={resetView} className=" rounded border px-2 py-1 text-xs hover:bg-gray-50" title="Clear filters, back to Invoices, last 90 days">Reset view</button>
           </div>
           {sel.size > 0 && (
             <div className="flex items-center gap-2 rounded border border-green-300 bg-green-50 px-3 py-1.5 text-sm">

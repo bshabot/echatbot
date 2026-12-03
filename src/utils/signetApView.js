@@ -148,7 +148,7 @@ export function repaymentsComing(deductions, rowsByVim) {
     if (rp && rp.status === "PAID") continue;
     out.push({
       vim: d.vim_invoice, reference: d.reference, po: d.po_number || "", type: d.type, amount: rp ? rp.amount : d.amount,
-      due: d.repayment_due_date || rp?.net_due_date || null, rpRef: rp?.vendor_invoice || null,
+      due: d.repayment_due_date || rp?.net_due_date || null, rpRef: rp?.vendor_invoice || null, posted: rowsByVim.get(d.vim_invoice)?.posting_date || null,
     });
   }
   return out.sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || a.reference.localeCompare(b.reference));
@@ -219,7 +219,7 @@ export function groupIssues(issues, { grouped = true } = {}) {
       type: items[0].type, items, count: items.length, refs,
       refText: refs.length <= 3 ? refs.join(", ") : `${refs[0]} to ${refs[refs.length - 1]}`,
       po: pos.length === 1 ? pos[0] : "", qbAmount: num("qbAmount"), signetAmount: num("signetAmount"), diff: num("diff"),
-      payDate: items[0].payDate || null, due: dues[0] || null, days: Math.max(...items.map((x) => x.days ?? 0)),
+      payDate: items[0].payDate || null, posted: items.map((x) => x.posted).filter(Boolean).sort()[0] || null, due: dues[0] || null, days: Math.max(...items.map((x) => x.days ?? 0)),
       level: items.some((x) => x.level === "red") ? "red" : items.some((x) => x.level === "yellow") ? "yellow" : "ok",
       paid: items.every((x) => x.paid),
     };

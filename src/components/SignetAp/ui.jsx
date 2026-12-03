@@ -39,13 +39,22 @@ export function SubTabs({ value, onChange, items }) {
   );
 }
 
-/** "Grouped | Line items" switch, sits right-aligned next to the sub-tabs. */
-export function ViewSwitch({ value, onChange }) {
-  const opt = (id, label) => (
-    <button key={id} onClick={() => onChange(id)} aria-pressed={value === id}
-      className={`min-h-[44px] px-3 text-sm ${value === id ? "bg-[#111827] font-semibold text-white" : "bg-white text-[#111827] hover:bg-gray-50"}`}>{label}</button>
+/** Search box with a clear button. */
+export function SearchBox({ value, onChange, label, placeholder }) {
+  return (
+    <div className="relative">
+      <input value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} placeholder={placeholder} className="min-h-[44px] w-96 rounded-lg border border-[#d1d5db] px-3 pr-9 text-sm" />
+      {value && <button onClick={() => onChange("")} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 px-1.5 text-lg leading-none text-[#4b5563] hover:text-[#111827]">&times;</button>}
+    </div>
   );
-  return <div className="ml-auto flex overflow-hidden rounded-lg border border-[#d1d5db]">{opt("grouped", "Grouped")}{opt("lines", "Line items")}</div>;
+}
+
+/** Every space-separated word of q must appear in the haystack parts (case-insensitive; "$" ignored). Empty query matches. */
+export function textMatches(parts, q) {
+  const words = String(q || "").toLowerCase().replace(/\$/g, "").split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = parts.flat().filter((x) => x != null && x !== "").map((x) => (typeof x === "number" ? [String(x), x.toFixed(2), x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })].join(" ") : String(x))).join(" ").toLowerCase();
+  return words.every((w) => hay.includes(w));
 }
 
 /** Memo input. Saves on blur; key={value} re-seeds it after a save. */
