@@ -65,59 +65,59 @@ export default function QbPaymentDialog({ run, lines, deductions, qbByNum, linke
     if (alive.current) { setResult(r); setBusy(false); }
   };
   const set = (patch) => setFields((s) => ({ ...s, ...patch }));
-  const input = "min-h-[44px] w-full rounded-lg border border-[#d1d5db] px-3 text-sm";
+  const input = "min-h-[32px] w-full rounded border border-gray-300 px-3 text-sm";
   const wholeLine = plan?.applications || [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Approve and post payment">
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl bg-white shadow-xl">
-        <div className="border-b border-[#e5e7eb] px-6 py-4">
+        <div className="border-b border-gray-200 px-6 py-4">
           <div className="text-lg font-semibold">Post Signet payment {run.sap_payment_no} to QuickBooks</div>
-          <div className="text-sm text-[#4b5563]">One payment in QuickBooks for this whole Signet payment. Nothing is sent until you click Post to QuickBooks.</div>
+          <div className="text-sm text-gray-600">One payment in QuickBooks for this whole Signet payment. Nothing is sent until you click Post to QuickBooks.</div>
           {!enabled && <div className="mt-2 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">The QuickBooks integration is off in Settings, so nothing can be previewed or posted.</div>}
           {lookupError && <div className="mt-2 rounded bg-red-50 px-3 py-2 text-sm text-red-700">{lookupError}</div>}
         </div>
 
         <div className="flex flex-col gap-4 overflow-y-auto px-6 py-4">
-          {!plan && enabled && <div className="text-sm text-[#4b5563]">Checking the chargebacks in QuickBooks...</div>}
+          {!plan && enabled && <div className="text-sm text-gray-600">Checking the chargebacks in QuickBooks...</div>}
           {plan && (
             <>
               <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4">
-                <div><div className="text-xs text-[#4b5563]">Payment date</div><div className="font-semibold">{plan.payment_date || "?"}</div></div>
-                <div><div className="text-xs text-[#4b5563]">Reference (SAP Payment#)</div><div className="font-semibold">{plan.sap_payment_no}</div></div>
-                <div className="col-span-2"><div className="text-xs text-[#4b5563]">Customer</div><div className="font-semibold">{PAYMENT_DEFAULTS.customer.replace(/\s+/g, " ")}</div></div>
+                <div><div className="text-xs text-gray-600">Payment date</div><div className="font-semibold">{plan.payment_date || "?"}</div></div>
+                <div><div className="text-xs text-gray-600">Reference (SAP Payment#)</div><div className="font-semibold">{plan.sap_payment_no}</div></div>
+                <div className="col-span-2"><div className="text-xs text-gray-600">Customer</div><div className="font-semibold">{PAYMENT_DEFAULTS.customer.replace(/\s+/g, " ")}</div></div>
               </div>
 
               {plan.blockers.length > 0 && (
-                <div className="rounded-[10px] border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">
+                <div className="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">
                   <div className="font-semibold">{plan.status === "posted" || plan.status === "in-qb" ? "Already in QuickBooks" : "Can't post this payment yet"}</div>
                   <ul className="mt-1 list-disc pl-5">
                     {plan.blockers.map((b) => (
-                      <li key={b.code}>{b.text}{b.items.length > 0 && <span className="block text-[13px]">{b.items.slice(0, 12).join(", ")}{b.items.length > 12 ? `, and ${b.items.length - 12} more` : ""}</span>}</li>
+                      <li key={b.code}>{b.text}{b.items.length > 0 && <span className="block text-sm">{b.items.slice(0, 12).join(", ")}{b.items.length > 12 ? `, and ${b.items.length - 12} more` : ""}</span>}</li>
                     ))}
                   </ul>
                 </div>
               )}
 
-              {plan.seen && plan.seen.extras.length > 0 && <div className="text-[13px] text-[#4b5563]">{extrasText(plan.seen)}</div>}
+              {plan.seen && plan.seen.extras.length > 0 && <div className="text-sm text-gray-600">{extrasText(plan.seen)}</div>}
 
               {plan.status === "ready" && (
                 <>
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                    <label className="text-sm"><span className="mb-1 block text-xs text-[#4b5563]">Deposit to</span>
+                    <label className="text-sm"><span className="mb-1 block text-xs text-gray-600">Deposit to</span>
                       <input value={fields.deposit_to} onChange={(e) => set({ deposit_to: e.target.value })} disabled={busy || !!result?.ok} aria-label="Deposit to" className={input} /></label>
-                    <label className="text-sm"><span className="mb-1 block text-xs text-[#4b5563]">Payment method</span>
+                    <label className="text-sm"><span className="mb-1 block text-xs text-gray-600">Payment method</span>
                       <input value={fields.payment_method} onChange={(e) => set({ payment_method: e.target.value })} disabled={busy || !!result?.ok} aria-label="Payment method" className={input} /></label>
-                    <label className="text-sm"><span className="mb-1 block text-xs text-[#4b5563]">Memo</span>
+                    <label className="text-sm"><span className="mb-1 block text-xs text-gray-600">Memo</span>
                       <input value={fields.memo} onChange={(e) => set({ memo: e.target.value })} disabled={busy || !!result?.ok} placeholder={payload.memo} aria-label="Memo" className={input} /></label>
                   </div>
 
                   <div>
                     <div className="mb-1 text-sm font-semibold">Invoices applied ({wholeLine.length})</div>
-                    <div className="max-h-48 overflow-y-auto rounded border border-[#e5e7eb] text-sm">
+                    <div className="max-h-48 overflow-y-auto rounded border border-gray-200 text-sm">
                       {wholeLine.map((a) => (
-                        <div key={a.invoice_ref} className="flex justify-between border-b border-[#f3f4f6] px-3 py-1 last:border-0">
-                          <span>{a.invoice_ref}{a.credits.length > 0 && <span className="text-[#4b5563]">{` (less ${a.credits.map((c) => `${c.credit_ref} ${money(c.amount)}`).join(", ")})`}</span>}</span>
+                        <div key={a.invoice_ref} className="flex justify-between border-b border-gray-100 px-3 py-1 last:border-0">
+                          <span>{a.invoice_ref}{a.credits.length > 0 && <span className="text-gray-600">{` (less ${a.credits.map((c) => `${c.credit_ref} ${money(c.amount)}`).join(", ")})`}</span>}</span>
                           <span className="tabular-nums">{money(a.amount)}</span>
                         </div>
                       ))}
@@ -127,28 +127,28 @@ export default function QbPaymentDialog({ run, lines, deductions, qbByNum, linke
                   <div>
                     <div className="mb-1 text-sm font-semibold">Credit memos applied ({plan.credits.length})</div>
                     {plan.credits.length ? (
-                      <div className="rounded border border-[#e5e7eb] text-sm">
-                        {plan.credits.map((c) => <div key={c.ref} className="flex justify-between border-b border-[#f3f4f6] px-3 py-1 last:border-0"><span>{c.ref}</span><span className="tabular-nums">-{money(c.amount)}</span></div>)}
+                      <div className="rounded border border-gray-200 text-sm">
+                        {plan.credits.map((c) => <div key={c.ref} className="flex justify-between border-b border-gray-100 px-3 py-1 last:border-0"><span>{c.ref}</span><span className="tabular-nums">-{money(c.amount)}</span></div>)}
                       </div>
-                    ) : <div className="text-sm text-[#4b5563]">None.</div>}
+                    ) : <div className="text-sm text-gray-600">None.</div>}
                   </div>
 
-                  <div className="grid grid-cols-[1fr_140px] gap-y-1.5 rounded-[10px] bg-[#f9fafb] px-4 py-3 text-sm">
+                  <div className="grid grid-cols-[1fr_140px] gap-y-1.5 rounded bg-gray-50 px-4 py-3 text-sm">
                     <span>Invoices</span><span className="text-right tabular-nums">{money(plan.invoiceTotal)}</span>
                     <span>Credit memos</span><span className="text-right tabular-nums">-{money(plan.creditTotal)}</span>
                     {plan.unappliedCash !== 0 && <><span>Repayments and dropship (stay as unapplied cash in QuickBooks)</span><span className="text-right tabular-nums">{money(plan.unappliedCash)}</span></>}
-                    <span className="border-t border-[#e5e7eb] pt-1.5 font-semibold">Payment amount in QuickBooks</span>
-                    <span className="border-t border-[#e5e7eb] pt-1.5 text-right font-semibold tabular-nums">{money(plan.cash)}</span>
+                    <span className="border-t border-gray-200 pt-1.5 font-semibold">Payment amount in QuickBooks</span>
+                    <span className="border-t border-gray-200 pt-1.5 text-right font-semibold tabular-nums">{money(plan.cash)}</span>
                     <span>Signet net paid</span><span className="text-right tabular-nums">{money(plan.net_paid)}</span>
                     <span className="font-semibold text-emerald-700">Difference</span><span className="text-right font-semibold tabular-nums text-emerald-700">{money(plan.gap)}</span>
                   </div>
 
                   {!result && check && (
-                    <div className={`text-sm ${check.state === "clear" ? "text-emerald-700" : check.state === "checking" ? "text-[#4b5563]" : "text-red-700"}`}>
+                    <div className={`text-sm ${check.state === "clear" ? "text-emerald-700" : check.state === "checking" ? "text-gray-600" : "text-red-700"}`}>
                       {check.state === "checking" ? "Checking QuickBooks (dry run)..." : check.message}
                     </div>
                   )}
-                  {check?.xml && !result && <details className="text-xs text-[#4b5563]"><summary className="cursor-pointer">Exact request to QuickBooks (dry run)</summary><pre className="mt-1 whitespace-pre-wrap break-all">{check.xml}</pre></details>}
+                  {check?.xml && !result && <details className="text-xs text-gray-600"><summary className="cursor-pointer">Exact request to QuickBooks (dry run)</summary><pre className="mt-1 whitespace-pre-wrap break-all">{check.xml}</pre></details>}
                 </>
               )}
             </>
@@ -158,7 +158,7 @@ export default function QbPaymentDialog({ run, lines, deductions, qbByNum, linke
           {result && !result.ok && !result.unknown && <div className="rounded bg-red-50 px-3 py-2 text-sm text-red-700">{result.message}</div>}
         </div>
 
-        <div className="flex justify-end gap-3 border-t border-[#e5e7eb] px-6 py-4">
+        <div className="flex justify-end gap-3 border-t border-gray-200 px-6 py-4">
           <button onClick={onClose} disabled={busy} className={btnOutline}>{result?.ok ? "Close" : "Cancel"}</button>
           {!result?.ok && (
             <button onClick={post} disabled={!ready || busy} className={`${btnPrimary} disabled:cursor-not-allowed disabled:opacity-40`}>{busy ? "Posting..." : "Post to QuickBooks"}</button>

@@ -6,7 +6,7 @@ import { MemoBox, PostButton, SearchBox, SubTabs, btnDanger, btnOutline, headCls
 
 const SUBS = ["open", "disputed", "done"];
 const GRID = "grid grid-cols-[170px_170px_70px_110px_110px_110px_minmax(0,1fr)_240px] gap-3.5";
-const MUTED = "text-[#4b5563]";
+const MUTED = "text-gray-600";
 
 function detailLine(r) {
   const po = r.po ? `PO ${r.po}` : "No PO";
@@ -31,7 +31,7 @@ function Row({ r, notes, onSave, sub }) {
     }
     if (r.type === "not_in_qb") return sub === "done" ? null : <button onClick={() => setMatching(!matching)} className={btnOutline}>Mark matched</button>;
     const t = r.type === "missing" ? "Clears when Signet shows it" : r.type === "amount_diff" ? (r.paid ? "Paid. Take it up with Signet." : "Not paid yet. Fix it before they pay.") : "Clears when paid";
-    return <span className={`text-right text-[13px] ${MUTED}`}>{t}</span>;
+    return <span className={`text-right text-sm ${MUTED}`}>{t}</span>;
   };
   const doMatch = () => {
     r.items.forEach((i) => { const n = (nums[i.key] || "").trim(); if (n) onSave(i.key, { linked_ref: n, issue_status: "done" }); });
@@ -41,21 +41,21 @@ function Row({ r, notes, onSave, sub }) {
     <div className={rowCls}>
       <div className={`${GRID} items-center py-2.5 text-sm`}>
         <span className="font-medium">{ISSUE_LABEL[r.type]}</span>
-        <span className="flex flex-col gap-0.5"><span>{title}</span><span className={`text-xs ${d.hot ? "font-semibold text-[#9a3412]" : MUTED}`}>{d.text}</span></span>
+        <span className="flex flex-col gap-0.5"><span>{title}</span><span className={`text-xs ${d.hot ? "font-semibold text-red-700" : MUTED}`}>{d.text}</span></span>
         <span className={MUTED} title="Signet posting date">{fmtMd(r.posted) || "-"}</span>
         <span className={`text-right tabular-nums ${r.type === "not_in_qb" ? MUTED : ""}`}>{r.type === "not_in_qb" ? "No match" : r.qbAmount != null ? money(r.qbAmount) : ""}</span>
         <span className={`text-right tabular-nums ${r.type === "missing" ? MUTED : ""}`}>{r.type === "missing" ? "Not there" : r.signetAmount != null ? money(r.signetAmount) : ""}</span>
-        <span className="text-right font-semibold tabular-nums text-[#9a3412]">{r.diff ? money(r.diff) : ""}</span>
+        <span className="text-right font-semibold tabular-nums text-red-700">{r.diff ? money(r.diff) : ""}</span>
         <MemoBox value={memo} onSave={(v) => saveAll({ note: v })} />
         <span className="flex justify-end gap-2">{action()}</span>
       </div>
       {matching && (
-        <div className="mb-3 ml-4 flex flex-col gap-2 rounded-[10px] bg-[#f9fafb] p-3 text-sm">
+        <div className="mb-3 ml-4 flex flex-col gap-2 rounded bg-gray-50 p-3 text-sm">
           <span className={MUTED}>Type the QuickBooks invoice number each Signet line belongs to.</span>
           {r.items.map((i) => (
             <label key={i.key} className="flex items-center gap-3">
               <span className="w-48">{i.ref} <span className={MUTED}>{money(i.signetAmount)}</span></span>
-              <input value={nums[i.key] || ""} onChange={(e) => setNums({ ...nums, [i.key]: e.target.value })} placeholder="QB invoice #" className="min-h-[44px] w-48 rounded-lg border border-[#d1d5db] px-3 text-sm" />
+              <input value={nums[i.key] || ""} onChange={(e) => setNums({ ...nums, [i.key]: e.target.value })} placeholder="QB invoice #" className="min-h-[32px] w-48 rounded border border-gray-300 px-3 text-sm" />
             </label>
           ))}
           <div className="flex gap-2">
@@ -84,7 +84,7 @@ export default function IssuesTab({ issues, notes, qb, onSave }) {
   return (
     <div className="flex flex-col gap-6">
       {qb.status !== "ok" && (
-        <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+        <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
           QuickBooks is not loaded{qb.error ? ` (${qb.error})` : ""}, so only Past due can be shown. The other issue types need the QB side.
         </div>
       )}

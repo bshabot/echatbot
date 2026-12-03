@@ -121,17 +121,17 @@ function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle, qb
     <div className={rowCls}>
       <div onClick={onToggle} className={`${GRID} cursor-pointer items-center py-3 text-sm hover:bg-gray-50`}>
         <span>{fmtMd(run.payment_date)}</span>
-        <span className="text-[#4b5563]">{run.sap_payment_no}</span>
+        <span className="text-gray-600">{run.sap_payment_no}</span>
         <span>
           {runSentence(v)}
           {seen.status !== "none" && seen.status !== "unknown" && !posted && (
-            <span className={`block text-[13px] ${seen.status === "recorded" ? "font-semibold text-[#166534]" : "font-semibold text-[#9a3412]"}`}>{seenText(seen)}</span>
+            <span className={`block text-sm ${seen.status === "recorded" ? "font-semibold text-emerald-700" : "font-semibold text-red-700"}`}>{seenText(seen)}</span>
           )}
         </span>
         <span className="text-right font-semibold tabular-nums">{money(run.net_paid)}</span>
         <span className="flex justify-end" onClick={stop}>
           {posted
-            ? <span className="text-[13px] font-semibold text-[#166534]" title={run.approved_at ? `Posted ${fmtMd((run.approved_at || "").slice(0, 10))}${run.approved_by ? ` by ${firstName(run.approved_by)}` : ""}` : undefined}>Posted to QB {run.qb_payment_ref || run.sap_payment_no}</span>
+            ? <span className="text-sm font-semibold text-emerald-700" title={run.approved_at ? `Posted ${fmtMd((run.approved_at || "").slice(0, 10))}${run.approved_by ? ` by ${firstName(run.approved_by)}` : ""}` : undefined}>Posted to QB {run.qb_payment_ref || run.sap_payment_no}</span>
             : <button onClick={() => setPosting(true)} disabled={!qbEnabled || inQb} title={!qbEnabled ? "QuickBooks integration is off (Settings)" : inQb ? `Already in QuickBooks as payment ${seen.payment?.ref_number || seen.payment?.txn_date || ""}`.trim() : quick.status === "blocked" ? `Can't post yet: ${quick.blockers[0]?.text}` : "Review and post this payment to QuickBooks"}
               className={`${btnPrimary} px-[18px] disabled:cursor-not-allowed disabled:opacity-40`}>Approve and post</button>}
         </span>
@@ -141,17 +141,17 @@ function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle, qb
           onLookUp={paymentPost.lookUp} onLoadPayments={paymentPost.loadPayments} onPreview={paymentPost.preview} onCreate={paymentPost.create} />
       )}
       {open && (
-        <div className="mb-3.5 ml-[106px] rounded-[10px] bg-[#f9fafb] px-[18px] py-3.5 text-sm">
+        <div className="mb-3.5 ml-[106px] rounded bg-gray-50 px-[18px] py-3.5 text-sm">
           <div className="grid grid-cols-[1fr_140px] gap-y-2">
             {sum.rows.map((r) => <Fragment key={r.label}><span>{r.label}</span><span className="text-right tabular-nums">{money(r.amount)}</span></Fragment>)}
-            <span className="border-t border-[#e5e7eb] pt-2 font-semibold">Goes to QuickBooks as one payment</span>
-            <span className="border-t border-[#e5e7eb] pt-2 text-right font-semibold tabular-nums">{money(sum.total)}</span>
-            {sum.note && <span className="col-span-full text-[13px] text-[#4b5563]">{sum.note}</span>}
-            {sum.hiddenNote && <span className="col-span-full text-[13px] text-[#4b5563]">{sum.hiddenNote}</span>}
-            {!v.qbChecked && <span className="col-span-full text-[13px] text-[#4b5563]">Not checked against QuickBooks. {why}</span>}
-            {chk && !chk.ok && <span className="col-span-full text-[13px] font-semibold text-[#9a3412]">Applied total is {money(chk.gap)} off the net paid ({v.noMatch.length} lines have no QuickBooks invoice).</span>}
+            <span className="border-t border-gray-200 pt-2 font-semibold">Goes to QuickBooks as one payment</span>
+            <span className="border-t border-gray-200 pt-2 text-right font-semibold tabular-nums">{money(sum.total)}</span>
+            {sum.note && <span className="col-span-full text-sm text-gray-600">{sum.note}</span>}
+            {sum.hiddenNote && <span className="col-span-full text-sm text-gray-600">{sum.hiddenNote}</span>}
+            {!v.qbChecked && <span className="col-span-full text-sm text-gray-600">Not checked against QuickBooks. {why}</span>}
+            {chk && !chk.ok && <span className="col-span-full text-sm font-semibold text-red-700">Applied total is {money(chk.gap)} off the net paid ({v.noMatch.length} lines have no QuickBooks invoice).</span>}
           </div>
-          <button onClick={() => setShowLines(!showLines)} className="mt-1 min-h-[44px] text-[13px] text-[#1d4ed8] underline">{showLines ? "Hide lines" : "Show lines"}</button>
+          <button onClick={() => setShowLines(!showLines)} className="mt-1 min-h-[32px] text-sm text-blue-600 underline">{showLines ? "Hide lines" : "Show lines"}</button>
           {showLines && <RunLines v={v} why={why} />}
         </div>
       )}
@@ -168,7 +168,7 @@ function RepaymentsComing({ list }) {
   );
   return (
     <div className="text-sm">
-      <button onClick={() => setOpen(!open)} className="min-h-[44px] text-[13px] text-[#1d4ed8] underline">Repayments coming · {money(list.reduce((a, r) => a + r.amount, 0))} ({list.length})</button>
+      <button onClick={() => setOpen(!open)} className="min-h-[32px] text-sm text-blue-600 underline">Repayments coming · {money(list.reduce((a, r) => a + r.amount, 0))} ({list.length})</button>
       {open && (
         <div className="grid grid-cols-[1fr_140px] gap-y-1.5">
           {list.map(line)}
@@ -184,20 +184,20 @@ function ComingUp({ upcoming, today, deductions, rowsByVim }) {
   const { lines, hidden } = comingUpLines(upcoming);
   return (
     <div className={`${cardCls} flex flex-col gap-2.5`}>
-      <h2 className="text-[15px] font-semibold">Coming up</h2>
+      <h2 className="text-base font-semibold">Coming up</h2>
       <div className="grid grid-cols-[1fr_140px] gap-y-2 text-sm">
         {lines.map((l) => (
           <Fragment key={l.label}>
-            <span className={l.tone === "muted" ? "text-[#4b5563]" : l.tone === "red" ? "font-semibold text-[#9a3412]" : ""}>{l.label}</span>
-            <span className={`text-right tabular-nums ${l.tone === "muted" ? "text-[#4b5563]" : ""}`}>{money(l.amount)}</span>
+            <span className={l.tone === "muted" ? "text-gray-600" : l.tone === "red" ? "font-semibold text-red-700" : ""}>{l.label}</span>
+            <span className={`text-right tabular-nums ${l.tone === "muted" ? "text-gray-600" : ""}`}>{money(l.amount)}</span>
           </Fragment>
         ))}
-        {!lines.length && <span className="col-span-full text-[#4b5563]">No approved invoices waiting.</span>}
+        {!lines.length && <span className="col-span-full text-gray-600">No approved invoices waiting.</span>}
       </div>
       {repayments.length > 0 && <RepaymentsComing list={repayments} />}
-      <div className="flex items-center gap-3 text-[13px] text-[#4b5563]">
+      <div className="flex items-center gap-3 text-sm text-gray-600">
         {hidden > 0 && <span>+{hidden} more weeks</span>}
-        <button onClick={() => setBy(!by)} className="min-h-[44px] text-[#1d4ed8] underline">{by ? "Hide weeks" : "See by week"}</button>
+        <button onClick={() => setBy(!by)} className="min-h-[32px] text-blue-600 underline">{by ? "Hide weeks" : "See by week"}</button>
       </div>
       {by && <UpcomingDetail upcoming={upcoming} today={today} />}
     </div>
@@ -209,22 +209,22 @@ function Missing({ missing, qb }) {
   const list = missing ? (all ? missing : missing.slice(0, 8)) : [];
   return (
     <div className={`${cardCls} flex flex-col gap-2.5`}>
-      <h2 className="text-[15px] font-semibold">Billed, but Signet doesn&apos;t have it</h2>
+      <h2 className="text-base font-semibold">Billed, but Signet doesn&apos;t have it</h2>
       {!missing ? (
-        <span className="text-sm text-[#4b5563]">Load QuickBooks to check{qb.error ? ` (${qb.error})` : ""}.</span>
+        <span className="text-sm text-gray-600">Load QuickBooks to check{qb.error ? ` (${qb.error})` : ""}.</span>
       ) : (
         <div className="grid grid-cols-[1fr_140px] gap-y-2 text-sm">
           {list.map((m) => (
             <Fragment key={m.num}>
               <span>{m.num}{m.po ? ` · PO ${m.po}` : ""} · {m.days} days</span>
-              <span className={`text-right tabular-nums ${m.days >= 14 ? "font-semibold text-[#9a3412]" : ""}`}>{money(m.amount)}</span>
+              <span className={`text-right tabular-nums ${m.days >= 14 ? "font-semibold text-red-700" : ""}`}>{money(m.amount)}</span>
             </Fragment>
           ))}
-          {!missing.length && <span className="col-span-full text-[#4b5563]">Signet has everything we billed.</span>}
+          {!missing.length && <span className="col-span-full text-gray-600">Signet has everything we billed.</span>}
         </div>
       )}
-      {missing && missing.length > 8 && <button onClick={() => setAll(!all)} className="min-h-[44px] self-start text-[13px] text-[#1d4ed8] underline">{all ? "Show fewer" : `Show all ${missing.length}`}</button>}
-      <span className="text-[13px] text-[#4b5563]">Fills in from QuickBooks. Over 14 days turns red.</span>
+      {missing && missing.length > 8 && <button onClick={() => setAll(!all)} className="min-h-[32px] self-start text-sm text-blue-600 underline">{all ? "Show fewer" : `Show all ${missing.length}`}</button>}
+      <span className="text-sm text-gray-600">Fills in from QuickBooks. Over 14 days turns red.</span>
     </div>
   );
 }
@@ -245,7 +245,7 @@ export default function PaymentsTab({ rows, runs, deductions, qb, qbFrom, linked
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-[15px] font-semibold">Paid by Signet</h2>
+          <h2 className="text-base font-semibold">Paid by Signet</h2>
           <SearchBox value={q} onChange={(v) => { setQ(v); setLimit(10); }} label="Search payments" placeholder="Search payment #, invoice, PO, amount, date…" />
         </div>
         <div className={`${GRID} ${headCls}`}><span>Paid</span><span>Signet payment</span><span>What&apos;s in it</span><span className="text-right">Net paid</span><span /></div>
@@ -254,9 +254,9 @@ export default function PaymentsTab({ rows, runs, deductions, qb, qbFrom, linked
           <RunRow key={r.sap_payment_no} run={r} lines={byRun.get(r.sap_payment_no) || []} deductions={deductions} qb={qb} qbFrom={qbFrom} linked={linked} qbEnabled={qbEnabled} paymentPost={paymentPost}
             open={open === r.sap_payment_no} onToggle={() => setOpen(open === r.sap_payment_no ? null : r.sap_payment_no)} />
         ))}
-        {shownRuns.length > limit && <button onClick={() => setLimit(limit + 15)} className="min-h-[44px] self-start text-sm text-[#1d4ed8] underline">Show older payments ({shownRuns.length - limit} more)</button>}
+        {shownRuns.length > limit && <button onClick={() => setLimit(limit + 15)} className="min-h-[32px] self-start text-sm text-blue-600 underline">Show older payments ({shownRuns.length - limit} more)</button>}
       </div>
-      {hidden.count > 0 && <p className="text-xs text-[#4b5563]">{hiddenText(hidden.count)}, {money(hidden.amount)} in total across the loaded payments.</p>}
+      {hidden.count > 0 && <p className="text-xs text-gray-600">{hiddenText(hidden.count)}, {money(hidden.amount)} in total across the loaded payments.</p>}
       <div className="grid grid-cols-2 gap-4">
         <ComingUp upcoming={upcoming} today={today} deductions={deductions} rowsByVim={rowsByVim} />
         <Missing missing={missing} qb={qb} />

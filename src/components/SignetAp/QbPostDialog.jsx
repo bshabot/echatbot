@@ -84,9 +84,9 @@ export default function QbPostDialog({ kind, items, enabled, onClose, onPreview,
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={W.title}>
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl bg-white shadow-xl">
-        <div className="border-b border-[#e5e7eb] px-6 py-4">
+        <div className="border-b border-gray-200 px-6 py-4">
           <div className="text-lg font-semibold">{W.title}</div>
-          <div className="text-sm text-[#4b5563]">
+          <div className="text-sm text-gray-600">
             {kind === "so"
               ? "Signet paid this repayment, so it goes back into QuickBooks as a sales order (customer, PO and the Chargebacks item as on the credit memo)."
               : `Each chargeback becomes its own credit memo (${items.length} here, ${moneyText(total)}). Nothing is sent to QuickBooks until you click ${W.go}.`}
@@ -99,28 +99,28 @@ export default function QbPostDialog({ kind, items, enabled, onClose, onPreview,
             const vim = d.vim_invoice, f = fields[vim], c = checks[vim], r = results[vim];
             const q = qbNumberFor(refOf(kind, d, rp));
             return (
-              <div key={vim} className="rounded-[10px] border border-[#e5e7eb] p-4">
+              <div key={vim} className="rounded border border-gray-200 p-4">
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <label className="text-sm"><span className="mb-1 block text-xs text-[#4b5563]">{W.num}{q.fits ? " (as Signet writes it)" : ""}</span>
-                    {q.fits ? <div className="flex min-h-[44px] items-center font-semibold">{q.number}</div>
-                      : <input value={f.number} onChange={(e) => set(vim, { number: e.target.value })} disabled={!!r?.ok || busy} aria-label={W.num} className="min-h-[44px] w-full rounded-lg border border-[#d1d5db] px-3 text-sm" />}
+                  <label className="text-sm"><span className="mb-1 block text-xs text-gray-600">{W.num}{q.fits ? " (as Signet writes it)" : ""}</span>
+                    {q.fits ? <div className="flex min-h-[32px] items-center font-semibold">{q.number}</div>
+                      : <input value={f.number} onChange={(e) => set(vim, { number: e.target.value })} disabled={!!r?.ok || busy} aria-label={W.num} className="min-h-[32px] w-full rounded border border-gray-300 px-3 text-sm" />}
                     {!q.fits && <span className="mt-1 block text-xs text-amber-700">{`Signet's number ${q.ref} is longer than QuickBooks allows (max ${QB_REF_MAX}). Enter a short number.`}</span>}
                   </label>
                   {kind === "cm" && (
-                    <label className="text-sm"><span className="mb-1 block text-xs text-[#4b5563]">Memo (optional)</span>
-                      <input value={f.memo} onChange={(e) => set(vim, { memo: e.target.value })} disabled={!!r?.ok || busy} placeholder={`Empty = "Signet ref ${d.reference}"`} aria-label="Memo" className="min-h-[44px] w-full rounded-lg border border-[#d1d5db] px-3 text-sm" />
+                    <label className="text-sm"><span className="mb-1 block text-xs text-gray-600">Memo (optional)</span>
+                      <input value={f.memo} onChange={(e) => set(vim, { memo: e.target.value })} disabled={!!r?.ok || busy} placeholder={`Empty = "Signet ref ${d.reference}"`} aria-label="Memo" className="min-h-[32px] w-full rounded border border-gray-300 px-3 text-sm" />
                     </label>
                   )}
                 </div>
-                <div className="mt-3 text-xs text-[#4b5563]">For (shown here only, not sent to QuickBooks): {forText(d)}</div>
-                <pre className="mt-1 whitespace-pre-wrap rounded bg-[#f9fafb] p-3 text-sm">{b.preview.text}</pre>
+                <div className="mt-3 text-xs text-gray-600">For (shown here only, not sent to QuickBooks): {forText(d)}</div>
+                <pre className="mt-1 whitespace-pre-wrap rounded bg-gray-50 p-3 text-sm">{b.preview.text}</pre>
                 {b.errors.length > 0 && <ul className="mt-2 list-disc pl-5 text-sm text-red-700">{b.errors.map((m) => <li key={m}>{m}</li>)}</ul>}
                 {!r && b.ok && c && (
-                  <div className={`mt-2 text-sm ${c.state === "clear" ? "text-emerald-700" : c.state === "checking" ? "text-[#4b5563]" : "text-red-700"}`}>
+                  <div className={`mt-2 text-sm ${c.state === "clear" ? "text-emerald-700" : c.state === "checking" ? "text-gray-600" : "text-red-700"}`}>
                     {c.state === "checking" ? "Checking QuickBooks for a duplicate (dry run)..." : c.message}
                   </div>
                 )}
-                {c?.xml && !r && <details className="mt-2 text-xs text-[#4b5563]"><summary className="cursor-pointer">Exact qbXML request (dry run)</summary><pre className="mt-1 whitespace-pre-wrap break-all">{c.xml}</pre></details>}
+                {c?.xml && !r && <details className="mt-2 text-xs text-gray-600"><summary className="cursor-pointer">Exact qbXML request (dry run)</summary><pre className="mt-1 whitespace-pre-wrap break-all">{c.xml}</pre></details>}
                 {r?.ok && <div className="mt-2 rounded bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800">{`Added to QB ${r.number}`}{r.saveError ? <span className="mt-1 block font-normal text-red-700">{`It is in QuickBooks, but saving it here failed: ${r.saveError}. Do not create it again.`}</span> : null}</div>}
                 {r?.unknown && <div className="mt-2 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">{r.message}</div>}
                 {r && !r.ok && !r.unknown && <div className="mt-2 rounded bg-red-50 px-3 py-2 text-sm text-red-700">{r.message}</div>}
@@ -129,7 +129,7 @@ export default function QbPostDialog({ kind, items, enabled, onClose, onPreview,
           })}
         </div>
 
-        <div className="flex justify-end gap-3 border-t border-[#e5e7eb] px-6 py-4">
+        <div className="flex justify-end gap-3 border-t border-gray-200 px-6 py-4">
           <button onClick={onClose} disabled={busy} className={btnOutline}>{pending.length === 0 ? "Close" : "Cancel"}</button>
           {pending.length > 0 && (
             <button onClick={confirm} disabled={!ready || busy} className={`${btnPrimary} disabled:cursor-not-allowed disabled:opacity-40`}>

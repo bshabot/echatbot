@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
 import { visibleNavSections } from './navItems';
 import usePermissions from '../Hooks/usePermissions';
 import ProfileButton from './MiscComponenets/ProfileButton';
 import { useSidebarStore } from '../store/SidebarStore';
+import usePersistedState from '../Hooks/usePersistedState';
 
 export default function Sidebar() {
   const collapsed = useSidebarStore((s) => s.collapsed);
@@ -12,6 +13,9 @@ export default function Sidebar() {
   const [hovered, setHovered] = useState(false);
   const { can } = usePermissions();
   const navSections = visibleNavSections(can);
+  // Sections the user folded shut (by name). Only applies to the open sidebar; the icon rail and mobile always list every page.
+  const [closed, setClosed] = usePersistedState('sidebar.closedSections', [], Array.isArray);
+  const toggleSection = (name) => setClosed((c) => (c.includes(name) ? c.filter((x) => x !== name) : [...c, name]));
 
   // Collapsed = a 3.5rem icon rail. Hovering it shows the full sidebar
   // again, WITHOUT pushing the page: the expanded state is an overlay on top
@@ -100,14 +104,22 @@ export default function Sidebar() {
         <nav className="mt-3" aria-label="Main">
           {navSections.map((section, si) => (
             <div key={section.name} className={si > 0 ? 'mt-2' : ''}>
-              {/* Section heading when open; a hairline when collapsed/mobile */}
-              <div
-                className={`px-6 pt-3 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-gray-400 ${
+              {/* Section heading when open (click to fold the section); a hairline when collapsed/mobile */}
+              <button
+                type="button"
+                onClick={() => toggleSection(section.name)}
+                aria-expanded={!closed.includes(section.name)}
+                className={`w-full flex items-center gap-1 px-6 pt-3 pb-1 text-left text-[10.5px] font-semibold uppercase tracking-wider text-gray-400 hover:text-gray-600 ${
                   expanded ? '' : 'hidden'
                 } max-md:hidden`}
               >
+                {closed.includes(section.name) ? (
+                  <ChevronRight className="w-3 h-3 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3 h-3 shrink-0" />
+                )}
                 {section.name}
-              </div>
+              </button>
               {si > 0 && (
                 <div
                   className={`mx-3 border-t border-gray-100 ${
@@ -115,6 +127,7 @@ export default function Sidebar() {
                   } max-md:block max-md:mx-2`}
                 />
               )}
+              <div className={closed.includes(section.name) ? `hidden max-md:!block ${expanded ? '' : '!block'}` : ''}>
               {section.items.map((item) => (
                 <NavLink
                   key={item.to}
@@ -141,6 +154,7 @@ export default function Sidebar() {
                   </span>
                 </NavLink>
               ))}
+              </div>
             </div>
           ))}
         </nav>
