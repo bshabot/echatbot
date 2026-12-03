@@ -44,9 +44,12 @@ export default function InvoiceMatch() {
   const link = "min-h-[32px] px-2 text-sm text-gray-600 underline hover:text-gray-900 disabled:opacity-50";
 
   return (
-    <div className="flex flex-col gap-4 p-4 text-gray-900">
+    <div className="space-y-6 text-gray-900">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-semibold">Signet Invoice Match</h1>
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-900">Signet Invoice Match</h1>
+          <p className="mt-1 text-sm text-gray-500">Match Signet payments and chargebacks against QuickBooks.</p>
+        </div>
         <div className="flex flex-wrap items-center gap-1">
           <span className={`mr-2 text-sm ${upd.stale ? "font-semibold text-red-600" : "text-gray-600"}`}>Signet data updated {updatedText(upd.at)}</span>
           <label className={`flex cursor-pointer items-center ${link} ${sa.busy ? "pointer-events-none opacity-50" : ""}`}>
@@ -70,11 +73,11 @@ export default function InvoiceMatch() {
         <>
           <div className="flex gap-6 border-b border-gray-200">
             {tabs.map(([id, label]) => (
-              <button key={id} onClick={() => setTab(id)} className={`-mb-px min-h-[32px] pb-2 text-sm ${tab === id ? "border-b-2 border-blue-600 font-semibold text-gray-900" : "text-gray-600 hover:text-gray-900"}`}>{label}</button>
+              <button key={id} onClick={() => setTab(id)} className={`-mb-px min-h-[32px] pb-2 text-sm ${tab === id ? "border-b-2 border-chabot-gold font-medium text-gray-900" : "text-gray-600 hover:text-gray-900"}`}>{label}</button>
             ))}
           </div>
           {!sa.loaded && <div className="p-6 text-center text-gray-400">Loading…</div>}
-          {sa.loaded && !rows.length && <div className="rounded border bg-white p-6 text-center text-gray-500">No Signet data saved yet. Use &quot;Upload export&quot; (top right) with the Signet .xlsx.</div>}
+          {sa.loaded && !rows.length && <div className="rounded-lg border border-gray-200 bg-white p-6 text-center text-gray-500 shadow-sm">No Signet data saved yet. Use &quot;Upload export&quot; (top right) with the Signet .xlsx.</div>}
           {sa.loaded && rows.length > 0 && (
             <>
               {tab === "payments" && <PaymentsTab rows={rows} runs={runs} deductions={sa.deductions} qb={qb} qbFrom={qbFrom} linked={linked} upcoming={upcoming} missing={missing} today={today} qbEnabled={sa.qbEnabled} paymentPost={{ loadPayments: sa.loadQbPayments, lookUp: sa.lookUpCreditMemos, preview: sa.previewPayment, create: sa.createPaymentInQb }} />}

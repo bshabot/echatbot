@@ -99,7 +99,7 @@ export default function CompareTab({ savedRows, notes, saveNote, setNoteStatus }
       <div className="flex flex-wrap items-end gap-3 rounded border bg-white p-3">
         <label className="text-xs text-gray-500">From<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="ml-1 rounded border px-1 py-1 text-sm text-gray-900" /></label>
         <label className="text-xs text-gray-500">To<input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="ml-1 rounded border px-1 py-1 text-sm text-gray-900" /></label>
-        <button disabled={!signetRows.length || busy} onClick={run} className="flex items-center gap-1 rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-50">
+        <button disabled={!signetRows.length || busy} onClick={run} className="flex items-center gap-1 rounded bg-chabot-gold px-3 py-1.5 text-sm text-white disabled:opacity-50">
           <RefreshCw size={14} className={busy ? "animate-spin" : ""} /> {busy ? "Pulling QB…" : "Match"}
         </button>
         {result && <button onClick={exportXlsx} className="flex items-center gap-1 rounded border px-3 py-1.5 text-sm hover:bg-gray-50"><Download size={14} /> Export</button>}

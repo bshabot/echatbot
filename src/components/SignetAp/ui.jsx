@@ -1,4 +1,5 @@
 // Small shared pieces for the Signet AP page (styled to Brian's mockups: flat grid rows, 44px controls).
+import { Search } from "lucide-react";
 import { fmtMoney } from "../../utils/signetApView";
 
 export const money = fmtMoney;
@@ -15,23 +16,23 @@ const TONES = {
 };
 
 export function Chip({ tone = "gray", title, children }) {
-  return <span title={title} className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-xs ${TONES[tone] || TONES.gray}`}>{children}</span>;
+  return <span title={title} className={`whitespace-nowrap rounded-full border px-2 py-0.5 text-xs ${TONES[tone] || TONES.gray}`}>{children}</span>;
 }
 
-const BTN = "min-h-[32px] rounded border px-3 text-sm font-medium";
-export const btnPrimary = `${BTN} border-blue-600 bg-blue-600 text-white`;
+const BTN = "min-h-[32px] rounded-lg border px-3 text-sm font-medium shadow-sm";
+export const btnPrimary = `${BTN} border-chabot-gold bg-chabot-gold text-white hover:bg-[#b39260]`;
 export const btnDanger = `${BTN} border-red-600 bg-white text-red-700 hover:bg-red-50`;
 export const btnOutline = `${BTN} border-gray-300 bg-white text-gray-900 hover:bg-gray-50 disabled:opacity-40`;
-export const cardCls = "rounded border border-gray-200 bg-white px-5 py-4";
+export const cardCls = "rounded-lg border border-gray-200 bg-white px-5 py-4 shadow-sm";
 export const rowCls = "border-b border-gray-100";
 export const headCls = "pb-2.5 text-xs text-gray-600 border-b border-gray-200";
 
 /** Sub-tab buttons: active = solid dark, others outline. */
 export function SubTabs({ value, onChange, items }) {
   return (
-    <div className="flex gap-2">
+    <div className="flex items-center gap-1">
       {items.map((t) => (
-        <button key={t.id} onClick={() => onChange(t.id)} className={value === t.id ? btnPrimary : `${BTN} border-gray-300 bg-white font-normal text-gray-900 hover:bg-gray-50`}>
+        <button key={t.id} onClick={() => onChange(t.id)} className={`rounded-full px-2.5 py-1 text-xs ${value === t.id ? "bg-gray-900 text-white" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`}>
           {t.label}{t.count != null ? ` · ${t.count}` : ""}
         </button>
       ))}
@@ -43,7 +44,8 @@ export function SubTabs({ value, onChange, items }) {
 export function SearchBox({ value, onChange, label, placeholder }) {
   return (
     <div className="relative">
-      <input value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} placeholder={placeholder} className="min-h-[32px] w-96 rounded border border-gray-300 px-3 pr-9 text-sm" />
+      <Search className="absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+      <input value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} placeholder={placeholder} className="min-h-[32px] w-96 rounded-lg border border-gray-300 pl-8 pr-9 text-sm shadow-sm focus:border-chabot-gold focus:outline-none" />
       {value && <button onClick={() => onChange("")} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 px-1.5 text-lg leading-none text-gray-600 hover:text-gray-900">&times;</button>}
     </div>
   );
@@ -64,7 +66,7 @@ export function MemoBox({ value, onSave, placeholder = "What is this?" }) {
       key={value} type="text" aria-label="Memo" defaultValue={value} placeholder={placeholder}
       onClick={(e) => e.stopPropagation()}
       onBlur={(e) => e.target.value !== value && onSave(e.target.value)}
-      className="min-h-[32px] w-full rounded border border-gray-300 px-3 text-sm text-gray-900"
+      className="min-h-[32px] w-full rounded-lg border border-gray-300 px-3 text-sm text-gray-900 focus:border-chabot-gold focus:outline-none"
     />
   );
 }
@@ -73,7 +75,7 @@ export function MemoBox({ value, onSave, placeholder = "What is this?" }) {
 export function PostButton({ children, className = "px-3.5" }) {
   return (
     <span title={POST_TIP} className="inline-block">
-      <button disabled className={`min-h-[32px] cursor-not-allowed rounded border border-blue-600 bg-blue-600 text-sm font-semibold text-white opacity-40 ${className}`}>{children}</button>
+      <button disabled className={`min-h-[32px] cursor-not-allowed rounded-lg border border-chabot-gold bg-chabot-gold text-sm font-semibold text-white opacity-40 ${className}`}>{children}</button>
     </span>
   );
 }

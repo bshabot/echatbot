@@ -5,7 +5,6 @@ import { buildRunView, appliedGap, DEDUCTION_LABEL } from "../../utils/signetAp"
 import { runSentence, buildRunSummary, comingUpLines, fmtMd, firstName, hiddenRepaymentsAll, hiddenText, repaymentsComing } from "../../utils/signetApView";
 import { Chip, SearchBox, btnPrimary, cardCls, headCls, money, rowCls, textMatches, TH, THEAD } from "./ui";
 import { UpcomingDetail } from "./UpcomingTab";
-import QbPaymentDialog from "./QbPaymentDialog";
 import { isRunPosted, matchRunPayments, planPayment, seenText } from "../../utils/signetQbPayment";
 
 function Section({ title, count, total, tone, defaultOpen = false, note, children }) {
@@ -100,7 +99,6 @@ const stop = (e) => e.stopPropagation();
 
 function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle, qbEnabled, paymentPost }) {
   const [showLines, setShowLines] = useState(false);
-  const [posting, setPosting] = useState(false);
   const covered = qb.status === "ok" && lines.every((l) => !l.posting_date || l.posting_date >= qbFrom);
   const why = qb.status === "ok" ? `The QuickBooks pull starts ${qbFrom}; this run has older invoices.`
     : qb.status === "off" ? "QuickBooks integration is off (Settings)." : qb.status === "loading" ? "Loading QuickBooks…"
@@ -132,14 +130,9 @@ function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle, qb
         <span className="flex justify-end" onClick={stop}>
           {posted
             ? <span className="text-sm font-semibold text-emerald-700" title={run.approved_at ? `Posted ${fmtMd((run.approved_at || "").slice(0, 10))}${run.approved_by ? ` by ${firstName(run.approved_by)}` : ""}` : undefined}>Posted to QB {run.qb_payment_ref || run.sap_payment_no}</span>
-            : <button onClick={() => setPosting(true)} disabled={!qbEnabled || inQb} title={!qbEnabled ? "QuickBooks integration is off (Settings)" : inQb ? `Already in QuickBooks as payment ${seen.payment?.ref_number || seen.payment?.txn_date || ""}`.trim() : quick.status === "blocked" ? `Can't post yet: ${quick.blockers[0]?.text}` : "Review and post this payment to QuickBooks"}
-              className={`${btnPrimary} px-[18px] disabled:cursor-not-allowed disabled:opacity-40`}>Approve and post</button>}
+            : null}
         </span>
       </div>
-      {posting && (
-        <QbPaymentDialog run={run} lines={lines} deductions={deductions} qbByNum={qbByNum} linked={linked} enabled={qbEnabled} onClose={() => setPosting(false)}
-          onLookUp={paymentPost.lookUp} onLoadPayments={paymentPost.loadPayments} onPreview={paymentPost.preview} onCreate={paymentPost.create} />
-      )}
       {open && (
         <div className="mb-3.5 ml-[106px] rounded bg-gray-50 px-[18px] py-3.5 text-sm">
           <div className="grid grid-cols-[1fr_140px] gap-y-2">
