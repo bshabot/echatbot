@@ -15,6 +15,12 @@ const comingOf = (d) => d.status !== "done" && !!d.repayment_vim_invoice;
 const gridOf = (sel) => (sel ? "grid grid-cols-[28px_190px_150px_110px_80px_minmax(220px,1fr)_250px] gap-4" : "grid grid-cols-[190px_150px_110px_80px_minmax(220px,1fr)_250px] gap-4");
 const Check = ({ state, onChange, label }) => <input type="checkbox" aria-label={label} checked={state === "all"} ref={(el) => { if (el) el.indeterminate = state === "some"; }} onChange={onChange} className="h-4 w-4" />;
 const stop = (e) => e.stopPropagation();
+// Status chip: a chargeback with PO, line and SKU all read from the Signet reference is "Complete"; otherwise say what is missing.
+const MISSING = [["po_number", "PO"], ["line", "line"], ["sku", "SKU"]];
+function infoStatus(items) {
+  const miss = MISSING.filter(([k]) => items.some((d) => !String(d[k] ?? "").trim())).map(([, l]) => l);
+  return miss.length ? { tone: "amber", text: `Missing ${miss.join(", ")}`, title: "Not all details could be read from the Signet reference" } : { tone: "green", text: "Complete", title: "PO, line and SKU all found" };
+}
 const OFF_TIP = "Turn on the QuickBooks integration in Settings first";
 
 function Detail({ d, rowsByVim, dedByVim, qbEnabled, onRepay, onDispute, onUndispute, onEditMemo }) {
@@ -71,12 +77,12 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onMarkDone
   // Closed chip says just "Closed"; why (and the repayment date) is in its tooltip and in the row detail.
   const closed = closedInfo(g.items, (d) => rowsByVim.get(d.repayment_vim_invoice)?.payment_date);
   const qbLine = qbLineInfo(g.items), allInQb = g.items.every(isInQb);
-  const fors = [...new Set(g.items.map(forText))];
+  const info = infoStatus(g.items);
   return (
     <div className={rowCls}>
       <div onClick={() => setOpen(!open)} className={`${gridOf(selectable)} cursor-pointer items-center py-2.5 text-sm hover:bg-gray-50`}>
         {selectable && <span onClick={stop}><Check state={selectionState(selected, g.items)} onChange={() => onToggle(g.items)} label={`Select ${single ? g.items[0].reference : `${g.count} lines`}`} /></span>}
-        <span className="flex flex-col gap-1"><span className="font-medium">{DEDUCTION_LABEL[g.type]}</span><span className="text-xs text-gray-600" title="Why it was charged, read from the Signet reference">{fors.length === 1 ? fors[0] : "Several reasons, open to see each"}</span><Flags items={g.items} dedByVim={dedByVim} />{sub !== "done" && repaymentLine(g.items) && <span className="text-xs text-gray-600">{repaymentLine(g.items)}</span>}</span>
+        <span className="flex flex-col items-start gap-1"><Chip tone={info.tone} title={info.title}>{info.text}</Chip><Flags items={g.items} dedByVim={dedByVim} />{sub !== "done" && repaymentLine(g.items) && <span className="text-xs text-gray-600">{repaymentLine(g.items)}</span>}</span>
         <span className="flex flex-col gap-0.5"><span>{g.po || "No PO"}</span><span className="text-xs text-gray-600">{single ? g.items[0].reference : `${g.count} lines`}</span>
           {qbLine && <span className="flex items-center gap-1 text-xs text-gray-600" title={qbLine.title}>{qbLine.text}{single && <button disabled={!qbEnabled} onClick={(e) => { stop(e); onEditMemo(g.items[0]); }} aria-label="Edit memo in QB" title="Edit memo in QB" className="px-1 text-sm leading-none disabled:opacity-40">&#9998;</button>}</span>}</span>
         <span className="text-right tabular-nums">{money(g.total)}</span>
@@ -177,7 +183,7 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
       )}
       <div className="overflow-x-auto">
         <div className="min-w-[1150px]">
-          <div className={`${gridOf(selectable)} ${headCls}`}>{selectable && <Check state={selectionState(selection, listItems)} onChange={() => onToggle(listItems)} label="Select all shown" />}<span>Type / for</span><span>PO</span><span className="text-right">Amount</span><span>Posted</span><span>Memo</span><span /></div>
+          <div className={`${gridOf(selectable)} ${headCls}`}>{selectable && <Check state={selectionState(selection, listItems)} onChange={() => onToggle(listItems)} label="Select all shown" />}<span>Status</span><span>PO</span><span className="text-right">Amount</span><span>Posted</span><span>Memo</span><span /></div>
           {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onUndispute={onUndispute} onMarkDone={onMarkDone} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} onEditMemo={setMemoDlg} />)}
           {!list.length && <div className="py-8 text-center text-gray-400">{filtered ? "No chargebacks match this search." : sub === "new" ? "Nothing waiting for QuickBooks." : sub === "unknown" ? "Nothing unknown." : "Nothing here."}</div>}
           {list.length > limit && <button onClick={() => setLimit(limit + 150)} className="mt-2 min-h-[32px] text-sm text-blue-600 underline">Show more ({list.length - limit} more rows)</button>}

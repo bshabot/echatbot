@@ -126,7 +126,7 @@ export default function Sidebar() {
                   className={({ isActive }) =>
                     `group flex items-center text-gray-600 hover:text-gray-900 hover:bg-gray-50 transition-all duration-150 ${
                       expanded
-                        ? 'px-8 py-1 text-xs hover:px-6 hover:py-3 hover:text-sm'
+                        ? 'px-8 py-1.5 text-[13px] hover:px-6 hover:py-3 hover:text-[15px]'
                         : 'py-2.5 px-0 justify-center'
                     } max-md:py-2.5 max-md:text-sm max-md:px-2 max-md:justify-center max-md:min-h-[44px] ${
                       isActive
