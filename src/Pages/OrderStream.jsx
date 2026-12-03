@@ -265,7 +265,7 @@ export default function OrderStream() {
         .from("dropship_jobs")
         .select("*")
         .order("first_seen_at", { ascending: false })
-        .order("id", { ascending: false }));
+        .order("order_id", { ascending: false })); // dropship_jobs has no id column; order_id is its key
       if (stale()) return;
       // QuickBooks posting status (view qb_invoice_status) merged onto each job by invoice number.
       const qbP = fetchAll(() => supabase.from("qb_invoice_status").select("invoice_number, status, last_error, attempts").order("invoice_number")).catch(() => []);
