@@ -12,6 +12,7 @@ import { createUpsLabels, loadJsPdf } from "./upsLabels";
 
 export const SERVICES = [
   { code: "03", label: "UPS Ground", osCode: "UG" },
+  { code: "02", label: "UPS 2nd Day Air", osCode: "UB" },
   { code: "13", label: "Next Day Air Saver", osCode: "UPSN_PM" },
   { code: "01", label: "Next Day Air", osCode: "UR" },
 ];
@@ -66,8 +67,8 @@ export function customerShipTo(job) {
   };
 }
 
-// Service speed: Ground < Next Day Air Saver < Next Day Air. The page picker can UPGRADE what the order asked for, never downgrade it.
-const SVC_RANK = { "03": 1, "13": 2, "01": 3 };
+// Service speed: Ground < 2nd Day Air < Next Day Air Saver < Next Day Air. The page picker can UPGRADE what the order asked for, never downgrade it.
+const SVC_RANK = { "03": 1, "02": 2, "13": 3, "01": 4 };
 export function effService(box, picker) {
   const asked = box.service;
   if (!asked) return picker;
@@ -81,7 +82,7 @@ export function requestedService(job) {
   if (!raw) throw new Error(`PO ${job.po_number}: requested ship method not loaded yet. Run a sync and try again.`);
   const sig = /,\s*signature required$/i.test(raw);
   const base = raw.replace(/,\s*signature required$/i, "").trim().toLowerCase();
-  const code = { "ups ground": "03", "ups next day air saver": "13", "ups next day air": "01" }[base];
+  const code = { "ups ground": "03", "ups 2nd day air": "02", "ups next day air saver": "13", "ups next day air": "01" }[base.replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim()];
   if (!code) throw new Error(`PO ${job.po_number}: ship method "${raw}" is not one we can label automatically. Make this label by hand.`);
   return { service: code, signature: sig, raw };
 }
