@@ -17,29 +17,91 @@ const cents = (n) => Math.round(Number(n) * 100) / 100;
 export const qbAmount = (n) => cents(n).toFixed(2);
 export const moneyText = (n) => `$${cents(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+const upperRef = (v) => clean(v).toUpperCase();
+export const SHORT_NUMBER_NOTE = "Short number for QuickBooks (full Signet reference is in the memo)";
+
+/** First free candidate: `cand`, else cand trimmed + "-2", "-3"... (kept within QB_REF_MAX). Only used on a real collision. */
+function collide(cand, used) {
+  if (!used.has(upperRef(cand))) return cand;
+  for (let n = 2; ; n++) {
+    const suf = `-${n}`;
+    const c = cand.slice(0, QB_REF_MAX - suf.length) + suf;
+    if (!used.has(upperRef(c))) return c;
+  }
+}
+/** First free `${head}${n}` (n = 1, 2, ...) that still fits in QB_REF_MAX, or null. */
+function counted(head, used) {
+  for (let n = 1; `${head}${n}`.length <= QB_REF_MAX; n++) if (!used.has(upperRef(`${head}${n}`))) return `${head}${n}`;
+  return null;
+}
+
+/**
+ * A short, readable QuickBooks number for a Signet reference longer than QB_REF_MAX (11). ALWAYS returns a valid number.
+ * used: Set of numbers already taken (saved qb_cm_ref / qb_repayment_ref values plus the rest of the batch); the QuickBooks
+ * duplicate check still runs on the result. opts.po: the chargeback's PO (used for LP when the reference has none).
+ *   CB<digits>FRT / CB<digits>QCCB / CB<digits><suffix>   -> first 10 chars + first letter of the suffix  (CB01544141FRT -> CB01544141F)
+ *   CB<too many digits>                                    -> "CB" + last 9 digits
+ *   LP<PO>SKU...                                           -> LP<PO>-<n>, first free n (the existing counter rule)
+ *   QC<PO>/<line>SKU... or <PO>/<line>QCCB                 -> QC<PO>-<line> (PO = last 6 digits), else QC<PO>-<n>
+ *   ZALELATE... / PAC... / anything else                   -> ZL / PA / UN + the last 9 characters of the reference
+ *   <short number of the original>RP (repayment sales order) -> the original's short number + "R" (CB01520871RP -> CB01520871R)
+ * A candidate that is already used gets "-2", "-3"... (only on collision), still within 11 characters.
+ */
+export function shortNumberFor(reference, { used = new Set(), po = "" } = {}) {
+  const ref = clean(reference);
+  const taken = new Set([...used].map(upperRef));
+  if (!ref || ref.length <= QB_REF_MAX) return ref;
+  if (/RP$/i.test(ref) && ref.replace(/RP$/i, "").length > 0) {
+    const base = ref.replace(/RP$/i, "");
+    const short = base.length <= QB_REF_MAX ? base : shortNumberFor(base, { used: new Set(), po });
+    return collide(`${short.slice(0, QB_REF_MAX - 1)}R`, taken);
+  }
+  const cl = classifyRef(ref);
+  let m;
+  if ((m = ref.match(/^CB(\d+)([A-Z]+)$/i))) return collide(`${ref.slice(0, QB_REF_MAX - 1)}${m[2][0]}`, taken);
+  if (/^CB\d+$/i.test(ref)) return collide(`CB${ref.slice(-(QB_REF_MAX - 2))}`, taken);
+  if (cl.kind === "late" && /^LP/i.test(ref)) {
+    const p = clean(cl.po) || clean(po);
+    const n = /^\d+$/.test(p) ? counted(`LP${p}-`, taken) : null;
+    if (n) return n;
+  }
+  if (cl.kind === "qc" && cl.po) {
+    const p = cl.po.slice(-6);
+    const exact = cl.line ? `QC${p}-${cl.line}` : "";
+    if (exact && exact.length <= QB_REF_MAX && !taken.has(upperRef(exact))) return exact;
+    const n = counted(`QC${p}-`, taken);
+    if (n) return n;
+  }
+  const prefix = cl.kind === "zales_late" ? "ZL" : cl.kind === "allowance" ? "PA" : "UN";
+  return collide(`${prefix}${ref.slice(-(QB_REF_MAX - 2))}`, taken);
+}
+
 /**
  * The QuickBooks document number for a Signet reference.
  * Fits in 11 chars -> used exactly as Signet writes it (CB01520871 stays CB01520871, no reformatting).
- * Too long -> blocked until the user types a short one; the suggestion is the reference with a trailing RP
- * removed if that fits, else its last 11 characters.
+ * Too long -> shortened automatically (shortNumberFor): `number` / `suggestion` hold the short number, which is
+ * accepted by default (nothing to type); `fits` is false and `shortened` true so the UI can say so. opts: { used, po }.
  */
-export function qbNumberFor(reference) {
+export function qbNumberFor(reference, opts = {}) {
   const ref = clean(reference);
-  if (ref.length <= QB_REF_MAX) return { ref, fits: !!ref, number: ref, suggestion: ref, message: ref ? "" : "No reference" };
-  const noRp = ref.replace(/RP$/i, "");
-  const suggestion = noRp.length <= QB_REF_MAX ? noRp : ref.slice(-QB_REF_MAX);
-  return { ref, fits: false, number: "", suggestion, message: TOO_LONG_MSG };
+  if (ref.length <= QB_REF_MAX) return { ref, fits: !!ref, shortened: false, number: ref, suggestion: ref, message: ref ? "" : "No reference" };
+  const short = shortNumberFor(ref, opts);
+  return { ref, fits: false, shortened: true, number: short, suggestion: short, message: "" };
 }
 
-/** Resolve the number actually used: the user's typed override wins, else the reference if it fits. */
-function resolveNumber(reference, overrideNumber) {
-  const base = qbNumberFor(reference);
+/**
+ * Resolve the number actually used. overrideNumber === undefined/null -> the automatic one (the reference, or its short number).
+ * A typed value wins. An EMPTY string (the user cleared the field) on a reference that doesn't fit is the only blocked case,
+ * and so is a typed value longer than 11 characters.
+ */
+function resolveNumber(reference, overrideNumber, opts = {}) {
+  const base = qbNumberFor(reference, opts);
   const typed = overrideNumber == null ? null : clean(overrideNumber);
-  const number = typed != null && typed !== "" ? typed : base.fits ? base.number : "";
+  const number = typed == null ? base.number : typed !== "" ? typed : base.fits ? base.number : "";
   const errors = [];
   if (!number) errors.push(TOO_LONG_MSG);
   else if (number.length > QB_REF_MAX) errors.push(TOO_LONG_MSG);
-  return { number, suggestion: base.suggestion, tooLong: !base.fits && base.ref.length > QB_REF_MAX, errors };
+  return { number, suggestion: base.suggestion, tooLong: base.shortened, errors };
 }
 
 function poFields(po) {
@@ -59,7 +121,7 @@ export function buildCreditMemoPayload(deduction, memo, overrides = {}) {
   const reference = clean(d.reference);
   const amount = cents(Math.abs(Number(d.amount)));
   const typed = clean(memo);
-  const n = resolveNumber(reference, overrides.number);
+  const n = resolveNumber(reference, overrides.number, { used: overrides.used, po: d.po_number });
   const po = poFields(d.po_number);
   const customer = overrides.customer || QB_SALES_ORDER_CUSTOMER;
   const errors = [...n.errors, ...po.errors];
@@ -91,7 +153,7 @@ export function buildRepaymentSoPayload(deduction, rpLine, overrides = {}) {
   const d = deduction || {}, rp = rpLine || {};
   const original = clean(d.reference), rpRef = clean(rp.vendor_invoice);
   const amount = cents(Math.abs(Number(rp.amount)));
-  const n = resolveNumber(rpRef, overrides.number);
+  const n = resolveNumber(rpRef, overrides.number, { used: overrides.used, po: d.po_number });
   const po = poFields(d.po_number);
   const customer = overrides.customer || QB_SALES_ORDER_CUSTOMER;
   const errors = [...n.errors, ...po.errors];

@@ -183,7 +183,7 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
         </div>
       </div>
       {memoDlg && memoEdit && <QbMemoDialog d={memoDlg} enabled={qbEnabled} onClose={() => setMemoDlg(null)} onLoad={memoEdit.load} onPreview={memoEdit.preview} onUpdate={memoEdit.update} />}
-      {dlg && dlg.items.length > 0 && <QbPostDialog kind={dlg.kind} items={dlg.items} enabled={qbEnabled} onClose={() => setDlg(null)} onPreview={onQbPreview} onCreate={onQbCreate} />}
+      {dlg && dlg.items.length > 0 && <QbPostDialog kind={dlg.kind} items={dlg.items} enabled={qbEnabled} usedRefs={deductions.flatMap((x) => [x.qb_cm_ref, x.qb_repayment_ref]).filter(Boolean)} onClose={() => setDlg(null)} onPreview={onQbPreview} onCreate={onQbCreate} />}
     </div>
   );
 }

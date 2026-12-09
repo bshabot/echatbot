@@ -3,7 +3,7 @@
 // look for a duplicate). Nothing is created until the user clicks "Create in QuickBooks".
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  qbNumberFor, buildCreditMemoPayload, buildRepaymentSoPayload, duplicateState, moneyText, QB_REF_MAX,
+  qbNumberFor, buildCreditMemoPayload, buildRepaymentSoPayload, duplicateState, moneyText, QB_REF_MAX, SHORT_NUMBER_NOTE, TOO_LONG_MSG,
 } from "../../utils/signetQbPost";
 import { forText } from "../../utils/signetApView";
 import { btnOutline, btnPrimary } from "./ui";
@@ -14,14 +14,18 @@ const WORDS = {
 };
 const refOf = (kind, d, rp) => (kind === "so" ? rp?.vendor_invoice : d.reference);
 
-export default function QbPostDialog({ kind, items, enabled, onClose, onPreview, onCreate }) {
+export default function QbPostDialog({ kind, items, enabled, usedRefs = [], onClose, onPreview, onCreate }) {
   const W = WORDS[kind];
-  const [fields, setFields] = useState(() =>
-    Object.fromEntries(items.map(({ d, rp }) => {
-      const q = qbNumberFor(refOf(kind, d, rp));
+  // A reference longer than QuickBooks allows is PREFILLED with its automatic short number (accepted as is, still editable).
+  // Numbers already used (saved ones + earlier items in this batch) are skipped so no two items collide.
+  const [fields, setFields] = useState(() => {
+    const used = new Set(usedRefs.map((x) => String(x).toUpperCase()));
+    return Object.fromEntries(items.map(({ d, rp }) => {
+      const q = qbNumberFor(refOf(kind, d, rp), { used, po: d.po_number });
+      used.add(String(q.number).toUpperCase());
       return [d.vim_invoice, { number: q.fits ? "" : q.suggestion, memo: kind === "so" ? "" : d.note || "" }];
-    }))
-  );
+    }));
+  });
   const [checks, setChecks] = useState({});
   const [results, setResults] = useState({});
   const [busy, setBusy] = useState(false);
@@ -104,7 +108,9 @@ export default function QbPostDialog({ kind, items, enabled, onClose, onPreview,
                   <label className="text-sm"><span className="mb-1 block text-xs text-gray-600">{W.num}{q.fits ? " (as Signet writes it)" : ""}</span>
                     {q.fits ? <div className="flex min-h-[32px] items-center font-semibold">{q.number}</div>
                       : <input value={f.number} onChange={(e) => set(vim, { number: e.target.value })} disabled={!!r?.ok || busy} aria-label={W.num} className="min-h-[32px] w-full rounded border border-gray-300 px-3 text-sm" />}
-                    {!q.fits && <span className="mt-1 block text-xs text-amber-700">{`Signet's number ${q.ref} is longer than QuickBooks allows (max ${QB_REF_MAX}). Enter a short number.`}</span>}
+                    {!q.fits && (f.number.trim() && f.number.trim().length <= QB_REF_MAX
+                      ? <span className="mt-1 block text-xs text-gray-600">{`${SHORT_NUMBER_NOTE}: ${q.ref}`}</span>
+                      : <span className="mt-1 block text-xs text-amber-700">{`${TOO_LONG_MSG}. Signet's number is ${q.ref}.`}</span>)}
                   </label>
                   {kind === "cm" && (
                     <label className="text-sm"><span className="mb-1 block text-xs text-gray-600">Memo (optional)</span>
