@@ -39,12 +39,11 @@ function counted(head, used) {
  * A short, readable QuickBooks number for a Signet reference longer than QB_REF_MAX (11). ALWAYS returns a valid number.
  * used: Set of numbers already taken (saved qb_cm_ref / qb_repayment_ref values plus the rest of the batch); the QuickBooks
  * duplicate check still runs on the result. opts.po: the chargeback's PO (used for LP when the reference has none).
- *   CB<digits>FRT / CB<digits>QCCB / CB<digits><suffix>   -> first 10 chars + first letter of the suffix  (CB01544141FRT -> CB01544141F)
- *   CB<too many digits>                                    -> "CB" + last 9 digits
+ *   CB<digits>[suffix] (FRT, QCCB, ...)                   -> drop the leading "CB0" (else "CB"), keep the rightmost 11 characters (CB01544141FRT -> 1544141FRT)
  *   LP<PO>SKU...                                           -> LP<PO>-<n>, first free n (the existing counter rule)
  *   QC<PO>/<line>SKU... or <PO>/<line>QCCB                 -> QC<PO>-<line> (PO = last 6 digits), else QC<PO>-<n>
  *   ZALELATE... / PAC... / anything else                   -> ZL / PA / UN + the last 9 characters of the reference
- *   <short number of the original>RP (repayment sales order) -> the original's short number + "R" (CB01520871RP -> CB01520871R)
+ *   <original>RP (repayment sales order)                   -> the original's short number + "R", trimmed from the LEFT to 11 (CB01520871RP -> CB01520871R, CB01544141FRTRP -> 1544141FRTR)
  * A candidate that is already used gets "-2", "-3"... (only on collision), still within 11 characters.
  */
 export function shortNumberFor(reference, { used = new Set(), po = "" } = {}) {
@@ -54,12 +53,11 @@ export function shortNumberFor(reference, { used = new Set(), po = "" } = {}) {
   if (/RP$/i.test(ref) && ref.replace(/RP$/i, "").length > 0) {
     const base = ref.replace(/RP$/i, "");
     const short = base.length <= QB_REF_MAX ? base : shortNumberFor(base, { used: new Set(), po });
-    return collide(`${short.slice(0, QB_REF_MAX - 1)}R`, taken);
+    return collide(`${short}R`.slice(-QB_REF_MAX), taken); // trimmed from the LEFT so the R (and any suffix) stay
   }
   const cl = classifyRef(ref);
-  let m;
-  if ((m = ref.match(/^CB(\d+)([A-Z]+)$/i))) return collide(`${ref.slice(0, QB_REF_MAX - 1)}${m[2][0]}`, taken);
-  if (/^CB\d+$/i.test(ref)) return collide(`CB${ref.slice(-(QB_REF_MAX - 2))}`, taken);
+  // CB...: drop the leading "CB0" (or just "CB"), keep the rightmost 11 characters, so a suffix like FRT/QCCB is never cut.
+  if (/^CB\d+[A-Z]*$/i.test(ref)) return collide(ref.replace(/^CB0?/i, "").slice(-QB_REF_MAX), taken);
   if (cl.kind === "late" && /^LP/i.test(ref)) {
     const p = clean(cl.po) || clean(po);
     const n = /^\d+$/.test(p) ? counted(`LP${p}-`, taken) : null;

@@ -410,11 +410,11 @@ const REAL_REFS = ["CB01544141FRT", "CB01524805FRT", "CB01521647QCCB", "LP164710
 
 test("real-looking references: exact short numbers", () => {
   const exp = {
-    CB01544141FRT: "CB01544141F", CB01524805FRT: "CB01524805F", CB01521647QCCB: "CB01521647Q",
+    CB01544141FRT: "1544141FRT", CB01524805FRT: "1524805FRT", CB01521647QCCB: "1521647QCCB",
     LP164710SKU20608774260922: "LP164710-1", LP156489SKU20610440250817: "LP156489-1",
     "156490/3QCCB": "QC156490-3", "QC156490/1SKU123": "QC156490-1",
     ZALELATE164710: "ZLATE164710", PAC3RDQTR26D: "PA3RDQTR26D",
-    CB01520871RP: "CB01520871R", "FREIGHT-X-123456": "UN-X-123456", CB0152087112: "CB152087112",
+    CB01520871RP: "CB01520871R", "FREIGHT-X-123456": "UN-X-123456", CB0152087112: "152087112",
   };
   for (const [ref, want] of Object.entries(exp)) assert.equal(shortNumberFor(ref), want, ref);
   assert.equal(shortNumberFor("CB01520871"), "CB01520871"); // fits: untouched
@@ -437,15 +437,16 @@ test("QC with a long line number falls back to a counter; collisions take the ne
 });
 
 test("collision on a CB suffix or generic code: '-2', '-3' within 11 characters, only when taken", () => {
-  assert.equal(shortNumberFor("CB01544141FRT", { used: new Set(["CB01544141F"]) }), "CB0154414-2");
-  assert.equal(shortNumberFor("CB01544141FRT", { used: new Set(["CB01544141F", "CB0154414-2"]) }), "CB0154414-3");
+  assert.equal(shortNumberFor("CB01544141FRT", { used: new Set(["1544141FRT"]) }), "1544141FR-2");
+  assert.equal(shortNumberFor("CB01544141FRT", { used: new Set(["1544141FRT", "1544141FR-2"]) }), "1544141FR-3");
   assert.equal(shortNumberFor("ZALELATE164710", { used: new Set(["ZLATE164710"]) }), "ZLATE1647-2");
 });
 
 test("repayment reference: original short number + R, within 11, no clash with a used one", () => {
-  assert.equal(shortNumberFor("CB01544141FRTRP"), "CB01544141R"); // short of CB01544141FRT is CB01544141F, trimmed to 10 + R
+  assert.equal(shortNumberFor("CB01544141FRTRP"), "1544141FRTR"); // short of CB01544141FRT is 1544141FRT, + R
   assert.equal(shortNumberFor("149920/7QCCBRP"), "QC149920-7R");
   assert.equal(shortNumberFor("CB01520871RP", { used: new Set(["CB01520871R"]) }), "CB0152087-2");
+  assert.equal(shortNumberFor("CB01521647QCCBRP"), "521647QCCBR"); // cut from the left: the suffix and the R stay
 });
 
 test("no duplicates within a batch (numbers handed out in order)", () => {
