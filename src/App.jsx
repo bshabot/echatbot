@@ -60,6 +60,19 @@ function RequirePermission({ permission, children }) {
   );
 }
 
+// Settings: admin edits, staff read-only, no staff_access row = no access.
+function RequireStaff({ children }) {
+  const { isReady, role } = usePermissions();
+  if (!isReady) return <Loading fill />;
+  if (role === "admin" || role === "staff") return children;
+  return (
+    <div className="max-w-md mx-auto mt-24 text-center text-gray-600">
+      <p className="text-lg font-semibold text-gray-800">You don&apos;t have access to Settings.</p>
+      <p className="mt-2 text-sm">Ask an admin to add you in Settings &gt; Staff access.</p>
+    </div>
+  );
+}
+
 function AppContent() {
   // Pinned collapse state (see SidebarStore) — drives this page's left margin.
   const sidebarCollapsed = useSidebarStore((st) => st.collapsed);
@@ -92,6 +105,20 @@ function AppContent() {
   }, [qbSettings]);
 
   const { session, supabase } = useSupabase(); // Get the current session from Supabase
+  // Settings are global: fetch fresh on load (skip the 24h cache) and push any
+  // change from another computer into this browser live via realtime.
+  useEffect(() => {
+    if (!supabase || !session) return;
+    useGenericStore.getState().fetchEntity("settings", { force: true });
+    const ch = supabase
+      .channel("settings-live")
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "settings" }, (payload) => {
+        const cur = useGenericStore.getState().getEntity("settings") || {};
+        useGenericStore.getState().updateEntity("settings", { ...cur, ...payload.new });
+      })
+      .subscribe();
+    return () => { supabase.removeChannel(ch); };
+  }, [supabase, session]);
   // Keep metal prices in sync across users.
   // On mount + focus: pull latest from metal_lock_history (canonical Signet
   // London-fix lock) → also updates the shared metal_prices table. Then refresh
@@ -189,7 +216,7 @@ function AppContent() {
                   <Route path="/shipments" element={<Shipments />} />
                   <Route path="/pad-stock" element={<PadStock />} />
                   <Route path="/metal-locks" element={<MetalLocks />} />
-                  <Route path="/settings" element={<Settings />} />
+                  <Route path="/settings" element={<RequireStaff><Settings /></RequireStaff>} />
                   <Route path="*" element={<Navigate to="/Ideas" />} />
                 </>
               )}

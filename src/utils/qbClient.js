@@ -118,7 +118,6 @@ export function setQbApiUrlOverrideEnabled(enabled) {
  */
 export function qbApiUrlFromSettings(settings) {
   const url =
-    (isQbApiUrlOverrideEnabled() && getQbApiUrlOverride()) ||
     settings?.options?.qbIntegration?.apiUrl ||
     safeEnv("VITE_QB_API_URL") ||
     "http://localhost:8055";

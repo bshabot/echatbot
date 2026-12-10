@@ -229,17 +229,11 @@ async function doEnsureFreshSspToken(settings, supabase) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         if (attempt > 0) await sleep(300 * attempt);
-        const { data: row, error: readErr } = await supabase
-          .from("settings")
-          .select("options")
-          .eq("id", 1)
-          .single();
-        if (readErr) throw readErr;
-        const merged = {
-          ...(row?.options || {}),
-          sspIntegration: { ...(row?.options?.sspIntegration || {}), ...tokenFields },
-        };
-        const { error } = await supabase.from("settings").update({ options: merged }).eq("id", 1);
+        // Server-side merge (security definer): any staff member can save a
+        // refreshed SSP token without having admin write access to settings.
+        const { data: merged, error } = await supabase.rpc("save_ssp_tokens", {
+          fields: tokenFields,
+        });
         if (error) throw error;
         updatedOptions = { ...(settings?.options || {}), ...merged };
         persistError = null;

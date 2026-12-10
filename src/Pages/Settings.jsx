@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import usePermissions from "../Hooks/usePermissions";
 import { useUnsavedChanges } from "../Hooks/useUnsavedChanges";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -37,13 +38,9 @@ import {
   checkQbApiUrl,
   configureQb,
   fetchQbTransport,
-  getQbApiUrlOverride,
   getQbConfig,
-  isQbApiUrlOverrideEnabled,
   qbHealth,
   releaseQbConnection,
-  setQbApiUrlOverride,
-  setQbApiUrlOverrideEnabled,
   setQbTransport,
 } from "../utils/qbClient";
 import {
@@ -539,6 +536,10 @@ export default function Settings() {
 
   const { supabase } = useSupabase();
   const { showMessage } = useMessage();
+  // Settings are one shared row: admins edit, staff see the live values read-only.
+  // The database enforces this too (settings update policy = is_admin()).
+  const { role } = usePermissions();
+  const isAdmin = role === "admin";
 
   const [searchParams, setSearchParams] = useSearchParams();
   const tabFromUrl = searchParams.get("tab");
@@ -729,11 +730,6 @@ export default function Settings() {
   // below) — otherwise this shared address is what everyone gets, so
   // changing it here is an actual global switch.
   const qbApiUrl = formData?.qbIntegration?.apiUrl ?? "";
-  const [qbOverrideEnabled, setQbOverrideEnabledState] = useState(isQbApiUrlOverrideEnabled());
-  const toggleQbOverrideEnabled = (checked) => {
-    setQbApiUrlOverrideEnabled(checked);
-    setQbOverrideEnabledState(checked);
-  };
   const setQbField = (key, value) =>
     setFormData((prev) => ({
       ...prev,
@@ -764,7 +760,7 @@ export default function Settings() {
   async function withConnector(fn) {
     const prev = getQbConfig();
     const target =
-      String((qbOverrideEnabled && getQbApiUrlOverride()) || qbApiUrl || "")
+      String(qbApiUrl || "")
         .trim()
         .replace(/\/+$/, "") || "http://localhost:8055";
     try {
@@ -1093,6 +1089,12 @@ export default function Settings() {
         </nav>
 
         <div className="flex-1 min-w-0">
+      {!isAdmin && (
+        <div className="mb-4 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-[13px] text-gray-600">
+          Read-only. Settings are shared across every computer and only an admin can change them.
+        </div>
+      )}
+      <fieldset disabled={!isAdmin} className="min-w-0">
       {/* ---------------- overview ---------------- */}
       {tab === "overview" && (
         <div>
@@ -1312,53 +1314,6 @@ export default function Settings() {
               </p>
             )}
 
-            <div className="mt-4 pt-4 border-t border-gray-100">
-              <label className="block text-[13px] font-semibold text-gray-800 mb-1">
-                This machine only
-              </label>
-              <p className="text-xs text-gray-500 mb-2">
-                Stays in this browser and is <strong>off by default</strong> — leave
-                it off and this machine follows the shared address above like
-                everyone else. Turn it on only on the actual QuickBooks machine, if
-                it needs to reach the connector at <code>localhost</code> instead of
-                its own LAN address.
-              </p>
-              <label className="flex items-center gap-2 text-[13px] text-gray-700 mb-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={qbOverrideEnabled}
-                  onChange={(e) => toggleQbOverrideEnabled(e.target.checked)}
-                  className="accent-[#C5A572]"
-                />
-                Use the override below on this machine
-              </label>
-              <div className="flex items-center gap-2 flex-wrap">
-                <input
-                  type="text"
-                  defaultValue={getQbApiUrlOverride()}
-                  onBlur={(e) => setQbApiUrlOverride(e.target.value)}
-                  placeholder="e.g. http://localhost:8055"
-                  spellCheck={false}
-                  disabled={!qbOverrideEnabled}
-                  className="border border-gray-300 rounded-lg px-3 py-2 text-[13px] font-mono w-80 max-md:w-full outline-none focus:border-[#C5A572] disabled:bg-gray-50 disabled:text-gray-400"
-                />
-                {/* The override is what this machine actually uses (when the
-                    checkbox above is on), so it gets its own test — the button
-                    above tests the shared row. */}
-                <button
-                  type="button"
-                  onClick={() =>
-                    testConnectorAt(
-                      (qbOverrideEnabled && getQbApiUrlOverride()) || qbApiUrl,
-                      "this machine"
-                    )
-                  }
-                  className="px-4 py-2 rounded-lg border border-gray-300 text-[13px] text-gray-700 hover:bg-gray-50"
-                >
-                  Test this machine
-                </button>
-              </div>
-            </div>
           </Card>
 
           <Card
@@ -1807,12 +1762,13 @@ export default function Settings() {
           </button>
         </Card>
       )}
+      </fieldset>
 
         </div>
       </div>
 
       {/* ---------------- unsaved-changes bar ---------------- */}
-      {dirty && (
+      {isAdmin && dirty && (
         <div className="fixed bottom-0 left-64 right-0 max-md:left-14 bg-white border-t border-gray-200 shadow-lg px-6 py-3 max-md:px-3 flex items-center justify-between z-40">
           <span className="text-[13px] text-gray-600 flex items-center gap-2 whitespace-nowrap">
             <span
