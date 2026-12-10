@@ -99,7 +99,7 @@ test("one credit memo per chargeback: each builds its own payload", () => {
 });
 
 const RP = { vendor_invoice: "CB01520871RP", amount: 1072.26, status: "PAID", payment_date: "2026-11-10" };
-test("repayment sales order: shape, number rule, memo", () => {
+test("repayment invoice: shape, number rule, memo", () => {
   const r = buildRepaymentSoPayload(CB, RP); // CB01520871RP is 12 chars: short number prefilled automatically
   assert.equal(r.ok, true);
   assert.equal(r.suggestion, "CB01520871R");
@@ -107,17 +107,18 @@ test("repayment sales order: shape, number rule, memo", () => {
   assert.equal(r.payload.po_number, "156490");
   assert.equal(r.payload.memo, "Repayment of CB01520871 (CB01520871RP)");
   assert.deepEqual(r.payload.lines, [
-    { item: "Chargebacks", amount: "1072.26", description: "Repayment of CB01520871 (CB01520871RP)" },
-    { item: "Chargebacks", amount: "0.00", description: "Signet ref CB01520871RP" },
+    { item: "Chargebacks", quantity: "1", rate: "1072.26", description: "Repayment of CB01520871 (CB01520871RP)" },
+    { item: "Chargebacks", quantity: "1", rate: "0.00", description: "Signet ref CB01520871RP" },
   ]);
-  assert.match(r.preview.text, /Sales order/);
+  assert.match(r.preview.text, /^Invoice CB01520871R/);
+  assert.equal(idempotencyKeyFor("so", "CB01520871R"), "inv:CB01520871R");
 });
 
 test("repayment blocked when RP is not paid", () => {
   assert.equal(buildRepaymentSoPayload(CB, { ...RP, status: "APPROVED" }).ok, false);
 });
 
-test("repayment SO number too long: automatic; only a cleared field blocks", () => {
+test("repayment invoice number too long: automatic; only a cleared field blocks", () => {
   const rp = { ...RP, vendor_invoice: "LP156490SKU1234RP" };
   const r = buildRepaymentSoPayload(LP, rp);
   assert.equal(r.ok, true);
@@ -396,7 +397,7 @@ test("two lines: line 2 is the same item at 0.00 with the Signet ref, per type",
   // repayment: the repayment reference on line 2, memo + line 1 keep "Repayment of ..."
   const so = buildRepaymentSoPayload(CB, RP, { number: "CB01520871" });
   assert.equal(so.payload.lines[1].description, "Signet ref CB01520871RP");
-  assert.equal(so.payload.lines[1].amount, "0.00");
+  assert.equal(so.payload.lines[1].rate, "0.00"); // invoice line: quantity 1 x rate
   assert.equal(so.payload.memo, "Repayment of CB01520871 (CB01520871RP)");
   assert.equal(so.payload.lines[0].description, so.payload.memo);
   assert.match(so.preview.text, /Line 2: Chargebacks, \$0\.00, Signet ref CB01520871RP/);

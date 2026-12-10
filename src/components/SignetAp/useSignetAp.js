@@ -6,7 +6,7 @@ import usePersistedState from "../../Hooks/usePersistedState";
 import { useSupabase } from "../SupaBaseProvider";
 import { useAlert } from "../Alerts/AlertContext";
 import { useGenericStore } from "../../store/VendorStore";
-import { fetchQbArTxns, fetchQbPayments, findCreditMemo, findPayment, findSalesOrder, isQbEnabled, isUnknownOutcome, postPayment, postSignetDocument, updateCreditMemoMemo } from "../../utils/qbClient";
+import { fetchQbArTxns, fetchQbPayments, findCreditMemo, findInvoice, findPayment, isQbEnabled, isUnknownOutcome, postPayment, postSignetDocument, updateCreditMemoMemo } from "../../utils/qbClient";
 import { creditRefsToLookUp, idempotencyKeyForPayment, isRunPosted, paymentLogText, savedFieldsAfterPayment } from "../../utils/signetQbPayment";
 import { memoEditSaved, AUTO_CAP, autoCmNumber, buildCreditMemoPayload, duplicateState, groupSkipped, idempotencyKeyFor, planAutoPost, runAutoPost, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
 import {
@@ -166,14 +166,14 @@ export default function useSignetAp() {
   const markDone = (items) => patchDeductions(items, { status: "done", done_reason: null }, (x) => ({ from_value: x.status, to_value: `done (marked done by hand${x.qb_cm_ref || x.qb_txn_id ? `, in QuickBooks ${x.qb_cm_ref || ""}`.trimEnd() : ", not in QuickBooks"})` }));
   const saveDeductionNote = (items, note) => patchDeductions(items, { note: note || null }, (x) => ({ from_value: `note: ${(x.note || "").slice(0, 300)}`, to_value: `note: ${note.slice(0, 300)}` }));
 
-  // ── QuickBooks: credit memo per chargeback / sales order per repayment. DRY RUN unless the confirm click calls createInQb. ──
+  // ── QuickBooks: credit memo per chargeback / invoice per repayment. DRY RUN unless the confirm click calls createInQb. ──
   const qbEnabled = isQbEnabled(settings);
   const previewQb = useCallback((kind, payload) => postSignetDocument(kind, payload, { settings, dryRun: true }), [settings]);
   const createInQb = async (kind, d, payload, _rp, { by } = {}) => {
-    const number = payload.ref_number, label = kind === "so" ? "sales order" : "credit memo";
+    const number = payload.ref_number, label = kind === "so" ? "invoice" : "credit memo";
     try {
       // Re-check right before writing: QuickBooks is the source of truth for "does this number exist".
-      const existing = kind === "so" ? await findSalesOrder(number) : await findCreditMemo(number);
+      const existing = kind === "so" ? await findInvoice(number) : await findCreditMemo(number);
       if (existing) return { ok: false, message: `QuickBooks already has ${label} ${number}. Nothing was created.` };
       const created = await postSignetDocument(kind, payload, { settings, dryRun: false, idempotencyKey: idempotencyKeyFor(kind, number) });
       if (created?.skipped) return { ok: false, message: "The QuickBooks integration is off in Settings." };
@@ -185,7 +185,7 @@ export default function useSignetAp() {
       if (up.error) saveError = up.error.message;
       const lg = await supabase.from("signet_deduction_log").insert({
         vim_invoice: d.vim_invoice, who: by || who, at, from_value: kind === "so" ? "repayment" : d.status,
-        to_value: kind === "so" ? `repayment added to QB as sales order ${number}` : `done (added to QB as credit memo ${number})`,
+        to_value: kind === "so" ? `repayment added to QB as invoice ${number}` : `done (added to QB as credit memo ${number})`,
       });
       if (lg.error && !saveError) saveError = `log: ${lg.error.message}`;
       return { ok: true, number, txnId, saveError };

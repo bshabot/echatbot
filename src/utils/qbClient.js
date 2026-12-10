@@ -739,14 +739,29 @@ export function createCreditMemo(payload, { dryRun = true, idempotencyKey } = {}
   return qbFetch("/credit-memos", { method: "POST", body: { ...payload, dry_run: !real }, headers });
 }
 
-/** Repayment sales order: same POST /sales-orders, but dry-run by default (the connector flag is opt-in there). */
-export function createRepaymentSalesOrder(payload, { dryRun = true, idempotencyKey } = {}) {
+/** GET /invoices?ref_number= — the duplicate check for a repayment invoice. Returns the invoice or null. */
+export async function findInvoice(refNumber, customer = QB_SALES_ORDER_CUSTOMER) {
+  if (!refNumber) return null;
+  try {
+    const rows = await qbFetch(`/invoices?ref_number=${encodeURIComponent(refNumber)}&customer=${encodeURIComponent(customer)}&include_lines=false`);
+    return Array.isArray(rows) && rows.length ? rows[0] : null;
+  } catch (e) {
+    if (!(e instanceof QbError)) throw e;
+    if (e.status === 404) return null;
+    const text = `${e.message || ""} ${typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail || "")}`;
+    if (/could not be found|not found in quickbooks/i.test(text)) return null;
+    throw e;
+  }
+}
+
+/** Repayment invoice: POST /invoices, dry-run by default (a real write needs dryRun:false, keyed `inv:{ref_number}`). */
+export function createRepaymentInvoice(payload, { dryRun = true, idempotencyKey } = {}) {
   if (!payload || !payload.customer || !payload.ref_number) {
-    throw new QbError("createRepaymentSalesOrder: `customer` and `ref_number` (SO#) are required");
+    throw new QbError("createRepaymentInvoice: `customer` and `ref_number` (invoice #) are required");
   }
   const real = dryRun === false;
-  const headers = real ? { "Idempotency-Key": idempotencyKey || `so:${payload.ref_number}` } : undefined;
-  return qbFetch("/sales-orders", { method: "POST", body: { ...payload, dry_run: !real }, headers });
+  const headers = real ? { "Idempotency-Key": idempotencyKey || `inv:${payload.ref_number}` } : undefined;
+  return qbFetch("/invoices", { method: "POST", body: { ...payload, dry_run: !real }, headers });
 }
 
 /**
@@ -768,7 +783,7 @@ export async function updateCreditMemoMemo(txnId, memo, { settings, dryRun = tru
 /** Gated wrapper: no-op unless the QB integration is on in Settings. kind: "cm" | "so". */
 export async function postSignetDocument(kind, payload, { settings, dryRun = true, idempotencyKey } = {}) {
   if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off" };
-  const fn = kind === "so" ? createRepaymentSalesOrder : createCreditMemo;
+  const fn = kind === "so" ? createRepaymentInvoice : createCreditMemo;
   return fn(payload, { dryRun, idempotencyKey });
 }
 

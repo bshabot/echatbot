@@ -2,7 +2,7 @@
 // is exactly what the connector is asked to validate. Nothing here talks to QuickBooks.
 //
 // A chargeback becomes a QB CREDIT MEMO: CM# = the Signet chargeback number, PO # = the PO, one "Chargebacks" line.
-// A repayment (Signet paid the RP line back) becomes a SALES ORDER with the same shape.
+// A repayment (Signet paid the RP line back) becomes an INVOICE with the same shape (what Zales owes goes back up).
 import { QB_SALES_ORDER_CUSTOMER } from "./qbClient.js";
 import { classifyRef } from "./signetRef.js";
 
@@ -43,7 +43,7 @@ function counted(head, used) {
  *   LP<PO>SKU...                                           -> LP<PO>-<n>, first free n (the existing counter rule)
  *   QC<PO>/<line>SKU... or <PO>/<line>QCCB                 -> QC<PO>-<line> (PO = last 6 digits), else QC<PO>-<n>
  *   ZALELATE... / PAC... / anything else                   -> ZL / PA / UN + the last 9 characters of the reference
- *   <original>RP (repayment sales order)                   -> the original's short number + "R", trimmed from the LEFT to 11 (CB01520871RP -> CB01520871R, CB01544141FRTRP -> 1544141FRTR)
+ *   <original>RP (repayment invoice)                   -> the original's short number + "R", trimmed from the LEFT to 11 (CB01520871RP -> CB01520871R, CB01544141FRTRP -> 1544141FRTR)
  * A candidate that is already used gets "-2", "-3"... (only on collision), still within 11 characters.
  */
 export function shortNumberFor(reference, { used = new Set(), po = "" } = {}) {
@@ -144,7 +144,7 @@ export function buildCreditMemoPayload(deduction, memo, overrides = {}) {
 }
 
 /**
- * Sales order that adds a repaid chargeback back. rpLine = the saved RP row ({ vendor_invoice, amount, payment_date, status }).
+ * Invoice that adds a repaid chargeback back. rpLine = the saved RP row ({ vendor_invoice, amount, payment_date, status }).
  * overrides: { number, txnDate, customer }
  */
 export function buildRepaymentSoPayload(deduction, rpLine, overrides = {}) {
@@ -167,19 +167,27 @@ export function buildRepaymentSoPayload(deduction, rpLine, overrides = {}) {
     ...(po.po ? { po_number: po.po } : {}),
     memo: memoText,
     ...(overrides.txnDate ? { txn_date: overrides.txnDate } : {}),
-    lines: twoLines(amount, memoText, rpRef), // line 2 carries the repayment reference
+    lines: invoiceTwoLines(amount, memoText, rpRef), // line 2 carries the repayment reference
   };
   return {
     ok: errors.length === 0, errors, number: n.number, suggestion: n.suggestion, tooLong: n.tooLong, payload,
-    preview: previewOf("Sales order", { number: n.number, customer, po: po.po, noPo: po.note, item: QB_CHARGEBACK_ITEM, amount, memo: memoText, ref: rpRef }),
+    preview: previewOf("Invoice", { number: n.number, customer, po: po.po, noPo: po.note, item: QB_CHARGEBACK_ITEM, amount, memo: memoText, ref: rpRef }),
   };
 }
 
 /**
- * The two lines on every new credit memo / repayment sales order:
+ * The two lines on every new credit memo:
  *   1: Chargebacks, the amount, description = the memo text.
  *   2: Chargebacks, 0.00, description = "Signet ref <ref>" (amount only, no quantity/rate), so the reference is always a line.
  */
+/** Same two lines for an invoice. Invoice lines take quantity + rate (not an amount-only line): 1 x amount, then 1 x 0.00. */
+export function invoiceTwoLines(amount, memoText, ref) {
+  return [
+    { item: QB_CHARGEBACK_ITEM, quantity: "1", rate: qbAmount(amount), description: memoText },
+    { item: QB_CHARGEBACK_ITEM, quantity: "1", rate: "0.00", description: signetRefTag(ref) },
+  ];
+}
+
 export function twoLines(amount, memoText, ref) {
   return [
     { item: QB_CHARGEBACK_ITEM, amount: qbAmount(amount), description: memoText },
@@ -225,8 +233,8 @@ export function duplicateState(check, label = "credit memo", number = "") {
   return { state: "clear", message: `No ${label} ${number} in QuickBooks yet.` };
 }
 
-/** The key the connector dedupes on (matches its default `cm:{ref}` / `so:{ref}`), so retries can never double-post. */
-export const idempotencyKeyFor = (kind, number) => `${kind === "so" ? "so" : "cm"}:${clean(number)}`;
+/** The key the connector dedupes on (matches its default `cm:{ref}` / `inv:{ref}`), so retries can never double-post. */
+export const idempotencyKeyFor = (kind, number) => `${kind === "so" ? "inv" : "cm"}:${clean(number)}`;
 
 /** Fields saved on the signet_deductions row after a real create. */
 export function savedFieldsAfterCreate(kind, { number, txnId, who, at, memo }) {

@@ -1,4 +1,4 @@
-// Preview + explicit confirm for writing chargebacks (credit memos) or repayments (sales orders) to QuickBooks.
+// Preview + explicit confirm for writing chargebacks (credit memos) or repayments (invoices) to QuickBooks.
 // Opening this dialog and editing fields only ever runs the connector's DRY RUN (validate, show the exact qbXML,
 // look for a duplicate). Nothing is created until the user clicks "Create in QuickBooks".
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,7 +10,7 @@ import { btnOutline, btnPrimary } from "./ui";
 
 const WORDS = {
   cm: { doc: "credit memo", num: "CM#", title: "Add chargeback to QuickBooks", go: "Create in QuickBooks" },
-  so: { doc: "sales order", num: "SO#", title: "Add repayment to QuickBooks", go: "Create in QuickBooks" },
+  so: { doc: "invoice", num: "Invoice #", title: "Add repayment to QuickBooks", go: "Create in QuickBooks" },
 };
 const refOf = (kind, d, rp) => (kind === "so" ? rp?.vendor_invoice : d.reference);
 
@@ -92,7 +92,7 @@ export default function QbPostDialog({ kind, items, enabled, usedRefs = [], onCl
           <div className="text-lg font-semibold">{W.title}</div>
           <div className="text-sm text-gray-600">
             {kind === "so"
-              ? "Signet paid this repayment, so it goes back into QuickBooks as a sales order (customer, PO and the Chargebacks item as on the credit memo)."
+              ? "Signet paid this repayment, so it goes back into QuickBooks as an invoice (customer, PO and the Chargebacks item as on the credit memo)."
               : `Each chargeback becomes its own credit memo (${items.length} here, ${moneyText(total)}). Nothing is sent to QuickBooks until you click ${W.go}.`}
           </div>
           {!enabled && <div className="mt-2 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">The QuickBooks integration is off in Settings, so nothing can be previewed or created.</div>}

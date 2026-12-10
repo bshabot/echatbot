@@ -47,7 +47,7 @@ function Detail({ d, rowsByVim, dedByVim, qbEnabled, onRepay, onDispute, onUndis
 function repayBtn(d, rp, qbEnabled, onRepay) {
   if (!d.qb_cm_ref && !d.qb_txn_id) return "";
   const el = repaymentEligibility(d, rp);
-  const tip = !qbEnabled ? OFF_TIP : el.ok ? "Signet has paid the repayment line. Add it to QuickBooks as a sales order." : el.reason;
+  const tip = !qbEnabled ? OFF_TIP : el.ok ? "Signet has paid the repayment line. Add it to QuickBooks as an invoice." : el.reason;
   return <span title={tip} className="inline-block"><button disabled={!qbEnabled || !el.ok} onClick={() => onRepay(d, rp)} className={`${btnOutline} !min-h-[28px] !px-3`}>Add repayment to QB</button>{!el.ok && <span className="ml-2 text-xs text-gray-600">{el.reason}</span>}</span>;
 }
 
