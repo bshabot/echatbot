@@ -8,7 +8,7 @@
 // Dates are ISO "YYYY-MM-DD" strings everywhere; "today" is always passed in.
 
 import { TOL, normalizeQb, isVoid } from "./signetQbMatch.js";
-import { classifyRef, DEDUCTION_KINDS } from "./signetRef.js";
+import { classifyRef, repaymentOf, DEDUCTION_KINDS } from "./signetRef.js";
 
 export { classifyRef };
 
@@ -106,7 +106,7 @@ export function parseSignetExport(rawRows) {
 }
 
 export const isDropship = (row) => row.type !== "CREDIT" && classifyRef(row.vendor_invoice).kind === "dropship";
-export const isRepaymentRow = (row) => row.type !== "CREDIT" && classifyRef(row.vendor_invoice).isRepayment;
+export const isRepaymentRow = (row) => row.type !== "CREDIT" && !!repaymentOf(row.vendor_invoice);
 /** Plain invoice we expect to find in QB (not dropship, not an RP line, not a credit). */
 export const isBillableInvoice = (row) => row.type !== "CREDIT" && !isDropship(row) && !isRepaymentRow(row);
 
@@ -163,7 +163,8 @@ export function buildRunView(lines, { qbByNum = null, deductions = [], lookup } 
   for (const l of lines) {
     if (l.type === "CREDIT") { view.deductions.push({ line: l, type: classifyDeductionType(l) }); continue; }
     const c = classifyRef(l.vendor_invoice);
-    if (c.isRepayment) { view.repayments.push({ line: l, deduction: dedByRp.get(l.vim_invoice) || null, base: c.base }); continue; }
+    const rpo = repaymentOf(l.vendor_invoice);
+    if (rpo) { view.repayments.push({ line: l, deduction: dedByRp.get(l.vim_invoice) || null, base: rpo.base }); continue; }
     const q = qbByNum ? (lookup ? lookup(l) : null) || qbByNum.get(l.vendor_invoice) : null;
     if (c.kind === "dropship") {
       view.dropship.lines.push(l);
@@ -239,7 +240,7 @@ export function deriveDeductions(rows, { historyCutoff = HISTORY_CUTOFF } = {}) 
   const linked = new Map(); // credit vim → rp row
   const usedRp = new Set();
   for (const rp of rps) {
-    const cands = byRef.get(classifyRef(rp.vendor_invoice).base) || [];
+    const cands = byRef.get(repaymentOf(rp.vendor_invoice).base) || [];
     const open = cands.filter((c) => !linked.has(c.vim_invoice));
     const pick = open.find((c) => Math.abs(c.amount - rp.amount) <= TOL) || open[0] || null;
     if (pick) { linked.set(pick.vim_invoice, rp); usedRp.add(rp.vim_invoice); }

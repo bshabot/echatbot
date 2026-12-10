@@ -39,3 +39,20 @@ export function classifyRef(raw) {
   return { po: null, line: null, sku: null, ...c, isRepayment: false, base: ref };
 }
 
+// An INVOICE line that reverses a chargeback. Signet writes it three ways:
+//   <ref>RP                     (CB / LP / ZALELATE / 141750/10QCCB ... + RP)
+//   <ref>                       the SAME name as the credit (QC141750/10SKU20609567 as a CREDIT, then as an INVOICE)
+//   CB<digits>ADJ               an old-style adjustment (2021-23)
+// A real invoice is numeric (or dropship), so an INVOICE named like a chargeback is always a repayment.
+const SAME_NAME_KINDS = new Set(["price_variance", "late", "qc", "zales_late", "allowance"]);
+
+/** For an INVOICE line's Vendor Invoice#: { base, style } (the chargeback reference it repays) or null for a normal invoice. */
+export function repaymentOf(raw) {
+  const ref = clean(raw).toUpperCase();
+  const c = classifyRef(ref);
+  if (c.isRepayment) return { base: c.base, style: "rp" };
+  const adj = ref.match(/^(CB\d+)ADJ$/);
+  if (adj) return { base: adj[1], style: "adj" };
+  if (SAME_NAME_KINDS.has(c.kind)) return { base: ref, style: "same-name" };
+  return null;
+}

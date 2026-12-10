@@ -24,7 +24,7 @@
 //   invoice → same PO# + memo "paid X" equal to a Signet amount;
 //   chargeback → a CB number written inside the memo.
 
-import { classifyRef } from "./signetRef.js";
+import { classifyRef, repaymentOf } from "./signetRef.js";
 
 export const TOL = 0.05; // within 5¢ = equal (spec: Signet rounds by 1-4¢)
 
@@ -88,7 +88,7 @@ function classify(qbAmt, signetAmt) {
 
 export function matchInvoices(qbRows, signetRows) {
   const qb = qbRows.filter((q) => !isCreditMemo(q) && !isVoid(q)); // voids are ignored entirely
-  const sig = signetRows.filter((s) => s.type === "INVOICE" && !classifyRef(s.num).isRepayment); // RP repayments belong to their chargeback, not here
+  const sig = signetRows.filter((s) => s.type === "INVOICE" && !repaymentOf(s.num)); // RP repayments belong to their chargeback, not here
   const byNum = new Map(sig.map((s) => [s.num, s]));
   const used = new Set();
   const out = [];

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   TOL, classifyRef, derivePaymentRuns, buildRunView, appliedGap, deriveDeductions, planDeductionWrites, carryOverNote,
   groupByPo, diffSignetRows, parseSignetExport, normalizeSignetRow, expectedPayDate, buildUpcoming, expectedNextRuns,
-  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso,
+  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso, isRepaymentRow, isBillableInvoice,
 } from "../src/utils/signetAp.js";
 
 // row factory (DB-shaped, as stored)
@@ -436,4 +436,27 @@ test("a later upload never flips a Disputed or Done row; only New closes on repa
   assert.equal(planDeductionWrites([base], [ex("disputed")]).repaid.length, 0);
   assert.equal(planDeductionWrites([base], [ex("done")]).repaid.length, 0);
   assert.equal(planDeductionWrites([base], [ex("disputed")]).logs.length, 0);
+});
+
+test("same-name and ADJ repayments link to their chargeback (QC141750/10SKU20609567)", () => {
+  const ref = "QC141750/10SKU20609567";
+  const old = R({ type: "CREDIT", vendor_invoice: "141750/10QCCB", amount: 2954, posting_date: "2026-03-12", status: "PAID" });
+  const oldRp = R({ type: "INVOICE", vendor_invoice: "141750/10QCCBRP", amount: 2954, posting_date: "2026-08-10", status: "PAID" });
+  const again = R({ type: "CREDIT", vendor_invoice: ref, amount: 2954, posting_date: "2026-10-08", status: "PAID" });
+  const back = R({ type: "INVOICE", vendor_invoice: ref, amount: 2954, posting_date: "2026-12-09", status: "APPROVED", net_due_date: "2026-12-30" });
+  const ded = deriveDeductions([old, oldRp, again, back]);
+  const byRef = (r) => ded.find((d) => d.reference === r);
+  assert.equal(byRef("141750/10QCCB").repayment_vim_invoice, oldRp.vim_invoice);
+  assert.equal(byRef(ref).repayment_vim_invoice, back.vim_invoice);
+  assert.equal(byRef(ref).repayment_due_date, "2026-12-30");
+  // not a stray invoice problem any more
+  assert.equal(isRepaymentRow(back), true);
+  assert.equal(isBillableInvoice(back), false);
+  // old-style adjustment
+  const cb = R({ type: "CREDIT", vendor_invoice: "CB01256175", amount: 5.15, posting_date: "2022-11-18" });
+  const adj = R({ type: "INVOICE", vendor_invoice: "CB01256175ADJ", amount: 4.84, posting_date: "2023-01-30", net_due_date: "2023-02-28" });
+  assert.equal(isRepaymentRow(adj), true);
+  // normal invoices are unaffected
+  assert.equal(isRepaymentRow(R({ vendor_invoice: "692364" })), false);
+  assert.equal(isBillableInvoice(R({ vendor_invoice: "692364" })), true);
 });

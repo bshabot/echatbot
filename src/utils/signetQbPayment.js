@@ -8,7 +8,7 @@
 //   - RP repayments + dropship  -> cash that stays an unapplied payment amount (Ezra's current practice)
 //   - payment amount (cash)     =  sum(invoices) - sum(credit memos) + repayments + dropship  = Signet "net paid"
 import { QB_SALES_ORDER_CUSTOMER, toQbAmount } from "./qbClient.js";
-import { classifyRef } from "./signetRef.js";
+import { classifyRef, repaymentOf } from "./signetRef.js";
 import { qbNumberFor } from "./signetQbPost.js";
 import { TOL } from "./signetQbMatch.js";
 
@@ -92,7 +92,7 @@ export function runInvoiceRefs(lines, linked = new Map()) {
   for (const l of lines || []) {
     if (isCredit(l)) continue;
     const c = classifyRef(l.vendor_invoice);
-    if (c.isRepayment || c.kind === "dropship") continue;
+    if (repaymentOf(l.vendor_invoice) || c.kind === "dropship") continue;
     out.push(linked.get(l.vendor_invoice) || l.vendor_invoice);
   }
   return [...new Set(out)];
@@ -207,7 +207,7 @@ export function planPayment({ run, lines, deductions = [], qbByNum, linked = new
     if (isCredit(l)) continue;
     const amount = r2(Number(l.amount));
     const c = classifyRef(l.vendor_invoice);
-    if (c.isRepayment) { out.repayments.push({ line: l, amount }); continue; }
+    if (repaymentOf(l.vendor_invoice)) { out.repayments.push({ line: l, amount }); continue; }
     if (c.kind === "dropship") { out.dropship.push({ line: l, amount }); continue; }
     const linkedNum = linked.get(l.vendor_invoice);
     const q = (linkedNum && qbByNum.get(linkedNum)) || qbByNum.get(l.vendor_invoice);
