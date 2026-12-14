@@ -22,14 +22,14 @@ export default function InvoiceMatch() {
   const today = localToday();
   const qbFrom = qbWindowStart(today, QB_PULL_DAYS);
   const missingFrom = qbWindowStart(today, QB_DAYS); // "Signet doesn't have it" only looks at recent QB invoices
-  const { rows, notes, qb } = sa;
+  const { rows, notes, qb, qbBalances } = sa;
 
   const runs = useMemo(() => {
     const st = new Map(sa.runs.map((r) => [r.sap_payment_no, r]));
     return derivePaymentRuns(rows).map((r) => { const x = st.get(r.sap_payment_no); return { ...r, status: x?.status || "new", approved_by: x?.approved_by, approved_at: x?.approved_at, qb_txn_id: x?.qb_txn_id, qb_payment_ref: x?.qb_payment_ref, qb_payment_amount: x?.qb_payment_amount }; });
   }, [rows, sa.runs]);
   const linked = useMemo(() => linkedRefsFrom(notes), [notes]);
-  const issues = useMemo(() => buildInvoiceIssues({ signet: rows, qb: qb.invoices, today, qbFrom, missingFrom, linked }), [rows, qb.invoices, today, qbFrom, missingFrom, linked]);
+  const issues = useMemo(() => buildInvoiceIssues({ signet: rows, qb: qb.invoices, today, qbFrom, missingFrom, linked, qbBalances }), [rows, qb.invoices, today, qbFrom, missingFrom, linked, qbBalances]);
   const openIssues = useMemo(() => issueRowCounts(issues, notes).open, [issues, notes]);
   const newGroups = useMemo(() => sa.deductions.filter((d) => d.status === "new" && !isInQb(d)).length, [sa.deductions]);
   const upcoming = useMemo(() => buildUpcoming(rows, { today }), [rows, today]);

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   TOL, classifyRef, derivePaymentRuns, buildRunView, appliedGap, deriveDeductions, planDeductionWrites, carryOverNote,
   groupByPo, diffSignetRows, parseSignetExport, normalizeSignetRow, expectedPayDate, buildUpcoming, expectedNextRuns,
-  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso, isRepaymentRow, isBillableInvoice,
+  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso, isRepaymentRow, isBillableInvoice, isAdjustmentRow, adjustmentVerdict,
 } from "../src/utils/signetAp.js";
 
 // row factory (DB-shaped, as stored)
@@ -459,4 +459,26 @@ test("same-name and ADJ repayments link to their chargeback (QC141750/10SKU20609
   // normal invoices are unaffected
   assert.equal(isRepaymentRow(R({ vendor_invoice: "692364" })), false);
   assert.equal(isBillableInvoice(R({ vendor_invoice: "692364" })), true);
+});
+
+test("NNNNNNADJ: a top-up toward its invoice's QB open balance, never 'Not in QuickBooks'", () => {
+  const base = R({ vendor_invoice: "692240", amount: 39082.07, po_number: "154124", status: "PAID", payment_date: "2026-06-15" });
+  const adj = R({ vendor_invoice: "692240ADJ", amount: 3870, status: "APPROVED", posting_date: "2026-12-09" });
+  assert.equal(isAdjustmentRow(adj), true);
+  assert.equal(isBillableInvoice(adj), false);
+  assert.equal(isRepaymentRow(adj), false);
+  assert.equal(isAdjustmentRow(R({ vendor_invoice: "692240" })), false);
+  const qb = [{ num: "692240", type: "Invoice", date: "2026-05-11", name: "Z", memo: "", po: "154124", amount: 42952.04 }];
+  const run = (bal) => buildInvoiceIssues({ signet: [base, adj], qb, today: "2026-12-14", qbBalances: new Map(bal ? [["692240", { balance: bal }]] : []) }).filter((i) => i.ref === "692240ADJ");
+  const pending = run(null);
+  assert.equal(pending.length, 1);
+  assert.deepEqual([pending[0].type, pending[0].verdict], ["adjustment", "pending"]);
+  const over = run(3817.2)[0];
+  assert.deepEqual([over.verdict, over.diff, over.qbAmount, over.base, over.baseSignetAmount], ["over", -52.8, 3817.2, "692240", 39082.07]);
+  assert.equal(adjustmentVerdict(98, 235.52).verdict, "partial");
+  assert.equal(adjustmentVerdict(98, 235.52).left, 137.52);
+  assert.equal(adjustmentVerdict(3870, 3869.97).verdict, "clear");
+  assert.equal(adjustmentVerdict(501.6, 0).verdict, "no_balance");
+  // not an issue of any other kind
+  assert.equal(buildInvoiceIssues({ signet: [base, adj], qb, today: "2026-12-14" }).some((i) => i.ref === "692240ADJ" && i.type !== "adjustment"), false);
 });

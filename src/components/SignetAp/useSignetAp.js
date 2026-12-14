@@ -10,8 +10,9 @@ import { fetchQbArTxns, fetchQbPayments, findCreditMemo, findInvoice, findPaymen
 import { creditRefsToLookUp, idempotencyKeyForPayment, isRunPosted, paymentLogText, savedFieldsAfterPayment } from "../../utils/signetQbPayment";
 import { memoEditSaved, AUTO_CAP, autoCmNumber, buildCreditMemoPayload, duplicateState, groupSkipped, idempotencyKeyFor, planAutoPost, runAutoPost, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
 import {
-  parseSignetExport, diffSignetRows, derivePaymentRuns, deriveDeductions, planDeductionWrites, planRunWrites, addDays, qbInvoicesFrom, qbWindowStart, splitByDataStart, DATA_START, applyDataStart,
+  parseSignetExport, diffSignetRows, derivePaymentRuns, deriveDeductions, planDeductionWrites, planRunWrites, addDays, qbInvoicesFrom, qbWindowStart, splitByDataStart, DATA_START, applyDataStart, isAdjustmentRow,
 } from "../../utils/signetAp";
+import { adjustmentOf } from "../../utils/signetRef";
 import { statusChange } from "../../utils/signetApView";
 
 export const QB_PULL_DAYS = 400; // coverage: Signet lines posted since DATA_START are compared
@@ -87,6 +88,21 @@ export default function useSignetAp() {
       return null;
     }
   }, [settings]);
+  // Open balance in QuickBooks of each invoice an ADJ line tops up (read-only GET /invoices?ref_number=). A handful of lookups.
+  const [qbBalances, setQbBalances] = useState(() => new Map());
+  const adjKey = (data.rows || []).filter(isAdjustmentRow).map((r) => adjustmentOf(r.vendor_invoice).base).sort().join(",");
+  useEffect(() => {
+    if (!adjKey || qb.status !== "ok") return undefined;
+    let dead = false;
+    (async () => {
+      const m = new Map();
+      for (const base of adjKey.split(",")) {
+        try { const inv = await findInvoice(base); if (inv) m.set(base, { balance: Number(inv.balance), total: Number(inv.total) }); } catch { /* stays "looking up" */ }
+      }
+      if (!dead) setQbBalances(m);
+    })();
+    return () => { dead = true; };
+  }, [adjKey, qb.status]);
   const fetchQb = useCallback(async () => {
     if (!isQbEnabled(settings)) return setQb({ status: "off", invoices: null, error: null, payments: null });
     setQb((q) => ({ ...q, status: "loading", error: null }));
@@ -352,5 +368,5 @@ export default function useSignetAp() {
     return !error;
   };
 
-  return { ...data, qb, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, lookUpCreditMemos, loadQbPayments, previewPayment, createPaymentInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
+  return { ...data, qb, qbBalances, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, lookUpCreditMemos, loadQbPayments, previewPayment, createPaymentInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
 }

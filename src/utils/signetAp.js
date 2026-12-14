@@ -8,7 +8,7 @@
 // Dates are ISO "YYYY-MM-DD" strings everywhere; "today" is always passed in.
 
 import { TOL, normalizeQb, isVoid } from "./signetQbMatch.js";
-import { classifyRef, repaymentOf, DEDUCTION_KINDS } from "./signetRef.js";
+import { classifyRef, repaymentOf, adjustmentOf, DEDUCTION_KINDS } from "./signetRef.js";
 
 export { classifyRef };
 
@@ -107,8 +107,10 @@ export function parseSignetExport(rawRows) {
 
 export const isDropship = (row) => row.type !== "CREDIT" && classifyRef(row.vendor_invoice).kind === "dropship";
 export const isRepaymentRow = (row) => row.type !== "CREDIT" && !!repaymentOf(row.vendor_invoice);
-/** Plain invoice we expect to find in QB (not dropship, not an RP line, not a credit). */
-export const isBillableInvoice = (row) => row.type !== "CREDIT" && !isDropship(row) && !isRepaymentRow(row);
+/** NNNNNNADJ: a top-up payment toward the open balance of invoice NNNNNN (no QB document of its own). */
+export const isAdjustmentRow = (row) => row.type !== "CREDIT" && !!adjustmentOf(row.vendor_invoice);
+/** Plain invoice we expect to find in QB (not dropship, not an RP line, not an ADJ, not a credit). */
+export const isBillableInvoice = (row) => row.type !== "CREDIT" && !isDropship(row) && !isRepaymentRow(row) && !isAdjustmentRow(row);
 
 export const DEDUCTION_LABEL = {
   price_variance: "Price variance", late: "Late delivery", qc: "Quality", zales_late: "Zales late delivery",
@@ -426,7 +428,7 @@ export function buildMissingFromSignet({ qb, signet, today, linked = new Map(), 
 // ── Invoice issues ─────────────────────────────────────────────────────────
 export const ISSUE_LABEL = {
   missing: "Signet doesn't have it", amount_diff: "Amount is different", paid_short: "Paid short",
-  past_due: "Past due", not_in_qb: "Not in QuickBooks",
+  past_due: "Past due", not_in_qb: "Not in QuickBooks", adjustment: "Adjustment",
 };
 export const issueKey = (type, ref) => `issue:${type}:${ref}`;
 
@@ -435,13 +437,26 @@ export const issueKey = (type, ref) => `issue:${type}:${ref}`;
  * qbFrom: start of the QB pull — Signet lines posted before it are not compared (QB side would be missing).
  * linked: Map(signet vendor_invoice → QB invoice num) from "Mark matched".
  */
-export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFrom = null, linked = new Map() }) {
+/**
+ * An ADJ line against the QB open balance of its invoice. balance = QB BalanceRemaining of invoice NNNNNN (null = not looked up yet).
+ * left = balance - adj. verdict: over (adj is more than what is open) | no_balance (nothing open) | partial (still short) | clear | pending.
+ */
+export function adjustmentVerdict(adjAmount, balance) {
+  if (balance == null) return { verdict: "pending", left: null };
+  const left = r2(balance - adjAmount);
+  if (balance <= TOL) return { verdict: "no_balance", left };
+  if (left < -TOL) return { verdict: "over", left };
+  if (left > TOL) return { verdict: "partial", left };
+  return { verdict: "clear", left };
+}
+
+export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFrom = null, linked = new Map(), qbBalances = new Map() }) {
   const issues = [];
   const qbByNum = qb ? new Map(qb.map((q) => [q.num, q])) : null;
   const billable = signet.filter(isBillableInvoice);
   const inWindow = (r) => !qbFrom || !r.posting_date || r.posting_date >= qbFrom;
 
-  for (const r of signet.filter((x) => x.status === "APPROVED" && x.type !== "CREDIT" && !isRepaymentRow(x))) { // an RP line belongs to its chargeback, never an issue
+  for (const r of signet.filter((x) => x.status === "APPROVED" && x.type !== "CREDIT" && !isRepaymentRow(x) && !isAdjustmentRow(x))) { // an RP line belongs to its chargeback, never an issue
     if (!r.net_due_date) continue;
     const days = daysBetween(today, r.net_due_date);
     if (days > PAST_DUE_DAYS) {
@@ -462,6 +477,14 @@ export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFr
     const base = { ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || q.po || "", qbAmount: q.amount, signetAmount: r.amount, diff, date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null };
     if (r.status === "PAID" && diff < 0) issues.push({ key: issueKey("paid_short", r.vendor_invoice), type: "paid_short", ...base });
     else issues.push({ key: issueKey("amount_diff", r.vendor_invoice), type: "amount_diff", paid: r.status === "PAID", direction: diff < 0 ? "less" : "more", ...base });
+  }
+  const sigByNum = new Map(signet.filter((x) => x.type !== "CREDIT").map((x) => [x.vendor_invoice, x]));
+  for (const r of signet.filter(isAdjustmentRow).filter(inWindow)) {
+    const base = adjustmentOf(r.vendor_invoice).base;
+    const b = sigByNum.get(base);
+    const bal = qbBalances.get(base);
+    const v = adjustmentVerdict(r.amount, bal ? bal.balance : null);
+    issues.push({ key: issueKey("adjustment", r.vendor_invoice), type: "adjustment", ref: r.vendor_invoice, base, vim: r.vim_invoice, po: (b && b.po_number) || r.po_number || "", signetAmount: r.amount, qbAmount: bal ? bal.balance : null, diff: v.left, verdict: v.verdict, baseSignetAmount: b ? b.amount : null, baseStatus: b ? b.status : null, basePaid: b ? b.payment_date || null : null, adjStatus: r.status, paid: r.status === "PAID", date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payDate: r.payment_date || null });
   }
   for (const m of buildMissingFromSignet({ qb, signet, today, linked, from: missingFrom })) {
     if (m.days < MISSING_YELLOW) continue;

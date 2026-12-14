@@ -56,3 +56,12 @@ export function repaymentOf(raw) {
   if (SAME_NAME_KINDS.has(c.kind)) return { base: ref, style: "same-name" };
   return null;
 }
+
+/**
+ * NNNNNNADJ (an invoice number + ADJ): Signet paying back part of a short-paid invoice. It is NOT a chargeback repayment and has
+ * no QuickBooks document: it is a payment toward the open balance of invoice NNNNNN. -> { base } or null.
+ */
+export function adjustmentOf(raw) {
+  const m = clean(raw).toUpperCase().match(/^(\d{5,8})ADJ$/);
+  return m ? { base: m[1] } : null;
+}
