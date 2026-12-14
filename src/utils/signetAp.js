@@ -450,7 +450,7 @@ export function adjustmentVerdict(adjAmount, balance) {
   return { verdict: "clear", left };
 }
 
-export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFrom = null, linked = new Map(), qbBalances = new Map() }) {
+export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFrom = null, linked = new Map(), qbBalances = new Map(), qbOther = new Map() }) {
   const issues = [];
   const qbByNum = qb ? new Map(qb.map((q) => [q.num, q])) : null;
   const billable = signet.filter(isBillableInvoice);
@@ -466,7 +466,8 @@ export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFr
   if (!qbByNum) return issues;
 
   for (const r of billable.filter(inWindow)) {
-    const q = qbByNum.get(linked.get(r.vendor_invoice) || r.vendor_invoice);
+    const num = linked.get(r.vendor_invoice) || r.vendor_invoice;
+    const q = qbByNum.get(num) || qbOther.get(num); // qbOther: the ECOM ZALES customer's invoices
     if (!q) {
       if (linked.has(r.vendor_invoice)) continue;
       issues.push({ key: issueKey("not_in_qb", r.vendor_invoice), type: "not_in_qb", ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || "", signetAmount: r.amount, date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null });

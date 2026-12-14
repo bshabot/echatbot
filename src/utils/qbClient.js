@@ -997,6 +997,9 @@ export async function fetchMemosReport({ settings, view = QB_MEMOS_VIEW, timeout
  * txn) with header Memo and P.O. #. GATED. Returns { rows } normalized to
  * { num, type, date, name, memo, po, amount }.
  */
+/** Customer the OrderStream (dropship) invoices are posted under. */
+export const QB_ECOM_CUSTOMER = "ECOM ZALES";
+
 export async function fetchQbArTxns({ settings, dateFrom, dateTo, entity = QB_SALES_ORDER_CUSTOMER, timeoutMs = 180000 } = {}) {
   if (!isQbEnabled(settings)) return { skipped: true, reason: "qb-integration-off", rows: [] };
   const qs = new URLSearchParams({

@@ -6,7 +6,7 @@ import usePersistedState from "../../Hooks/usePersistedState";
 import { useSupabase } from "../SupaBaseProvider";
 import { useAlert } from "../Alerts/AlertContext";
 import { useGenericStore } from "../../store/VendorStore";
-import { fetchQbArTxns, fetchQbPayments, findCreditMemo, findInvoice, findPayment, isQbEnabled, isUnknownOutcome, postPayment, postSignetDocument, updateCreditMemoMemo } from "../../utils/qbClient";
+import { QB_ECOM_CUSTOMER, fetchQbArTxns, fetchQbPayments, findCreditMemo, findInvoice, findPayment, isQbEnabled, isUnknownOutcome, postPayment, postSignetDocument, updateCreditMemoMemo } from "../../utils/qbClient";
 import { creditRefsToLookUp, idempotencyKeyForPayment, isRunPosted, paymentLogText, savedFieldsAfterPayment } from "../../utils/signetQbPayment";
 import { memoEditSaved, AUTO_CAP, autoCmNumber, buildCreditMemoPayload, duplicateState, groupSkipped, idempotencyKeyFor, planAutoPost, runAutoPost, savedFieldsAfterCreate, txnIdOf } from "../../utils/signetQbPost";
 import {
@@ -110,6 +110,12 @@ export default function useSignetAp() {
       const today = localToday();
       const res = await fetchQbArTxns({ settings, dateFrom: addDays(DATA_START, -QB_PULL_BUFFER_DAYS), dateTo: today }); // matched by invoice number, so the QB invoice date may be well before the Signet posting date
       setQb((q) => ({ ...q, status: "ok", invoices: qbInvoicesFrom(res.rows), error: null }));
+      // Dropship / ecom invoices live under a second QB customer (ECOM ZALES). Only used to answer "is this number in QB?",
+      // so a failure here just leaves those numbers unchecked as before.
+      try {
+        const ec = await fetchQbArTxns({ settings, dateFrom: addDays(DATA_START, -QB_PULL_BUFFER_DAYS), dateTo: today, entity: QB_ECOM_CUSTOMER });
+        setQb((q) => ({ ...q, ecom: new Map(qbInvoicesFrom(ec.rows).map((x) => [x.num, x])) }));
+      } catch { /* leave ecom as it was */ }
       await loadQbPayments();
     } catch (e) {
       setQb({ status: "error", invoices: null, error: e.message, payments: null });

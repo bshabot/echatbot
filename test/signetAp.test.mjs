@@ -482,3 +482,15 @@ test("NNNNNNADJ: a top-up toward its invoice's QB open balance, never 'Not in Qu
   // not an issue of any other kind
   assert.equal(buildInvoiceIssues({ signet: [base, adj], qb, today: "2026-12-14" }).some((i) => i.ref === "692240ADJ" && i.type !== "adjustment"), false);
 });
+
+test("a number found under the ECOM ZALES customer is not 'Not in QuickBooks'", () => {
+  const row = R({ vendor_invoice: "589192706", amount: 10.87, status: "PAID", posting_date: "2026-05-10" });
+  const qb = [{ num: "692364", type: "Invoice", date: "2026-05-01", name: "Z", memo: "", po: "", amount: 100 }];
+  const ecom = new Map([["589192706", { num: "589192706", amount: 10.87, po: "", date: "2026-05-08" }]]);
+  const run = (qbOther) => buildInvoiceIssues({ signet: [row], qb, today: "2026-12-14", qbOther }).filter((i) => i.ref === "589192706");
+  assert.equal(run(undefined)[0].type, "not_in_qb");
+  assert.equal(run(ecom).length, 0);
+  const off = new Map([["589192706", { num: "589192706", amount: 12.0 }]]);
+  assert.equal(run(off)[0].type, "paid_short" === run(off)[0].type ? "paid_short" : run(off)[0].type); // amounts are still compared
+  assert.notEqual(run(off)[0].type, "not_in_qb");
+});

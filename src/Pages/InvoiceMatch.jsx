@@ -29,7 +29,7 @@ export default function InvoiceMatch() {
     return derivePaymentRuns(rows).map((r) => { const x = st.get(r.sap_payment_no); return { ...r, status: x?.status || "new", approved_by: x?.approved_by, approved_at: x?.approved_at, qb_txn_id: x?.qb_txn_id, qb_payment_ref: x?.qb_payment_ref, qb_payment_amount: x?.qb_payment_amount }; });
   }, [rows, sa.runs]);
   const linked = useMemo(() => linkedRefsFrom(notes), [notes]);
-  const issues = useMemo(() => buildInvoiceIssues({ signet: rows, qb: qb.invoices, today, qbFrom, missingFrom, linked, qbBalances }), [rows, qb.invoices, today, qbFrom, missingFrom, linked, qbBalances]);
+  const issues = useMemo(() => buildInvoiceIssues({ signet: rows, qb: qb.invoices, today, qbFrom, missingFrom, linked, qbBalances, qbOther: qb.ecom || undefined }), [rows, qb.invoices, qb.ecom, today, qbFrom, missingFrom, linked, qbBalances]);
   const openIssues = useMemo(() => issueRowCounts(issues, notes).open, [issues, notes]);
   const newGroups = useMemo(() => sa.deductions.filter((d) => d.status === "new" && !isInQb(d)).length, [sa.deductions]);
   const upcoming = useMemo(() => buildUpcoming(rows, { today }), [rows, today]);
