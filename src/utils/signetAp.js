@@ -428,7 +428,7 @@ export function buildMissingFromSignet({ qb, signet, today, linked = new Map(), 
 // ── Invoice issues ─────────────────────────────────────────────────────────
 export const ISSUE_LABEL = {
   missing: "Signet doesn't have it", amount_diff: "Amount is different", paid_short: "Paid short",
-  past_due: "Past due", not_in_qb: "Not in QuickBooks", adjustment: "Adjustment",
+  past_due: "Past due", not_in_qb: "Not in QuickBooks",
 };
 export const issueKey = (type, ref) => `issue:${type}:${ref}`;
 
@@ -438,22 +438,17 @@ export const issueKey = (type, ref) => `issue:${type}:${ref}`;
  * linked: Map(signet vendor_invoice → QB invoice num) from "Mark matched".
  */
 /**
- * An ADJ line against the QB open balance of its invoice. balance = QB BalanceRemaining of invoice NNNNNN (null = not looked up yet).
- * left = balance - adj. verdict: over (adj is more than what is open) | no_balance (nothing open) | partial (still short) | clear | pending.
+ * ADJ lines (NNNNNNADJ) are Signet topping up a short-paid invoice NNNNNN. They are folded into that invoice's own row:
+ * Signet's total for the invoice = what it paid + every ADJ on it, and that is what is compared with QuickBooks.
+ * qbBalances: Map(invoice -> { balance, total }) from QB (read-only). When QuickBooks shows a payment on the invoice but its open
+ * balance differs from what Signet's payments imply, the row stays even if the totals now agree (qbBalanceGap).
  */
-export function adjustmentVerdict(adjAmount, balance) {
-  if (balance == null) return { verdict: "pending", left: null };
-  const left = r2(balance - adjAmount);
-  if (balance <= TOL) return { verdict: "no_balance", left };
-  if (left < -TOL) return { verdict: "over", left };
-  if (left > TOL) return { verdict: "partial", left };
-  return { verdict: "clear", left };
-}
-
 export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFrom = null, linked = new Map(), qbBalances = new Map(), qbOther = new Map() }) {
   const issues = [];
   const qbByNum = qb ? new Map(qb.map((q) => [q.num, q])) : null;
   const billable = signet.filter(isBillableInvoice);
+  const adjByBase = new Map();
+  for (const a of signet.filter(isAdjustmentRow)) { const b = adjustmentOf(a.vendor_invoice).base; (adjByBase.get(b) || adjByBase.set(b, []).get(b)).push(a); }
   const inWindow = (r) => !qbFrom || !r.posting_date || r.posting_date >= qbFrom;
 
   for (const r of signet.filter((x) => x.status === "APPROVED" && x.type !== "CREDIT" && !isRepaymentRow(x) && !isAdjustmentRow(x))) { // an RP line belongs to its chargeback, never an issue
@@ -473,19 +468,22 @@ export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFr
       issues.push({ key: issueKey("not_in_qb", r.vendor_invoice), type: "not_in_qb", ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || "", signetAmount: r.amount, date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null });
       continue;
     }
-    const diff = r2(r.amount - q.amount);
-    if (Math.abs(diff) <= TOL) continue;
-    const base = { ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || q.po || "", qbAmount: q.amount, signetAmount: r.amount, diff, date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null };
-    if (r.status === "PAID" && diff < 0) issues.push({ key: issueKey("paid_short", r.vendor_invoice), type: "paid_short", ...base });
+    const adjs = adjByBase.get(r.vendor_invoice) || [];
+    const adjAmount = sum(adjs, (a) => a.amount), adjPaid = adjs.length > 0 && adjs.every((a) => a.status === "PAID");
+    const total = r2(r.amount + adjAmount); // Signet's new total for the invoice
+    let diff = r2(total - q.amount), qbBalanceGap = null;
+    const bal = qbBalances.get(r.vendor_invoice);
+    if (adjs.length && bal && Number.isFinite(bal.balance) && Number.isFinite(bal.total) && bal.balance < bal.total - TOL) {
+      const paidSoFar = r2((r.status === "PAID" ? r.amount : 0) + sum(adjs.filter((a) => a.status === "PAID"), (a) => a.amount));
+      const gap = r2(bal.balance - (bal.total - paidSoFar)); // what QB still shows open minus what Signet's payments leave open
+      if (Math.abs(gap) > TOL) qbBalanceGap = { gap, balance: bal.balance, expected: r2(bal.total - paidSoFar) };
+    }
+    if (Math.abs(diff) <= TOL && !qbBalanceGap) continue;
+    if (Math.abs(diff) <= TOL) diff = qbBalanceGap.gap; // totals agree; the row is here because QB's open balance is off
+    const base = { ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || q.po || "", qbAmount: q.amount, signetAmount: total, diff, date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null, adjAmount: adjs.length ? adjAmount : null, adjRefs: adjs.map((a) => a.vendor_invoice), adjPaid, qbBalanceGap };
+    if (qbBalanceGap && Math.abs(r2(total - q.amount)) <= TOL) issues.push({ key: issueKey("amount_diff", r.vendor_invoice), type: "amount_diff", paid: r.status === "PAID", direction: diff < 0 ? "less" : "more", ...base });
+    else if (r.status === "PAID" && diff < 0) issues.push({ key: issueKey("paid_short", r.vendor_invoice), type: "paid_short", ...base });
     else issues.push({ key: issueKey("amount_diff", r.vendor_invoice), type: "amount_diff", paid: r.status === "PAID", direction: diff < 0 ? "less" : "more", ...base });
-  }
-  const sigByNum = new Map(signet.filter((x) => x.type !== "CREDIT").map((x) => [x.vendor_invoice, x]));
-  for (const r of signet.filter(isAdjustmentRow).filter(inWindow)) {
-    const base = adjustmentOf(r.vendor_invoice).base;
-    const b = sigByNum.get(base);
-    const bal = qbBalances.get(base);
-    const v = adjustmentVerdict(r.amount, bal ? bal.balance : null);
-    issues.push({ key: issueKey("adjustment", r.vendor_invoice), type: "adjustment", ref: r.vendor_invoice, base, vim: r.vim_invoice, po: (b && b.po_number) || r.po_number || "", signetAmount: r.amount, qbAmount: bal ? bal.balance : null, diff: v.left, verdict: v.verdict, baseSignetAmount: b ? b.amount : null, baseStatus: b ? b.status : null, basePaid: b ? b.payment_date || null : null, adjStatus: r.status, paid: r.status === "PAID", date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payDate: r.payment_date || null });
   }
   for (const m of buildMissingFromSignet({ qb, signet, today, linked, from: missingFrom })) {
     if (m.days < MISSING_YELLOW) continue;

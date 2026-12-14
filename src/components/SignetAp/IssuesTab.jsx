@@ -10,22 +10,13 @@ const MUTED = "text-gray-600";
 
 function detailLine(r) {
   const po = r.po ? `PO ${r.po}` : "No PO";
-  if (r.type === "paid_short") return { text: r.count > 1 ? `${r.refText} · paid ${fmtMd(r.payDate)}` : `${po} · paid ${fmtMd(r.payDate)}` };
-  if (r.type === "adjustment") return { text: `to invoice ${r.base}${r.po ? ` · PO ${r.po}` : ""}${r.baseSignetAmount != null ? ` · Signet paid ${money(r.baseSignetAmount)}` : ""}`, hot: r.verdict === "over" || r.verdict === "no_balance" };
+  const adj = r.count === 1 && r.adjAmount != null ? ` · incl. ADJ ${money(r.adjAmount)} (${r.adjPaid ? "paid" : "coming"})` : "";
+  if (r.type === "paid_short") return { text: r.count > 1 ? `${r.refText} · paid ${fmtMd(r.payDate)}` : `${po} · paid ${fmtMd(r.payDate)}${adj}` };
   if (r.type === "missing") return { text: `${po} · ${r.days} days`, hot: r.days >= 14 };
-  if (r.type === "amount_diff") return { text: `${po} · due ${fmtMd(r.due)}` };
+  if (r.type === "amount_diff") return { text: `${po} · due ${fmtMd(r.due)}${adj}`, hot: !!r.qbBalanceGap };
   if (r.type === "past_due") return { text: `${po} · due ${fmtMd(r.due)} · ${r.days} days past`, hot: r.days >= 14 };
   return { text: `${r.refText}${r.due ? ` · due ${fmtMd(r.due)}` : ""}` };
 }
-
-// What to do with an ADJ line, from its QB open balance. QB shows "QuickBooks" = open balance, "Difference" = what is left after it.
-const ADJ_TEXT = (r) => ({
-  pending: "Looking up the QuickBooks balance…",
-  clear: `Apply ${money(r.signetAmount)} to ${r.base} in QuickBooks. It clears the invoice.`,
-  partial: `Apply ${money(r.signetAmount)} to ${r.base}. ${money(r.diff)} stays open.`,
-  over: `More than the ${money(r.qbAmount)} open on ${r.base}. Check why QB differs from what Signet paid.`,
-  no_balance: `${r.base} has nothing open in QuickBooks (or is not entered yet). Check where this ${money(r.signetAmount)} goes.`,
-}[r.verdict] || "");
 
 function Row({ r, notes, onSave, sub }) {
   const [matching, setMatching] = useState(false);
@@ -40,8 +31,7 @@ function Row({ r, notes, onSave, sub }) {
       return (<><PostButton>Add to QB</PostButton>{sub === "open" && <button onClick={() => saveAll({ issue_status: "disputed" })} className={btnDanger}>Dispute</button>}</>);
     }
     if (r.type === "not_in_qb") return sub === "done" ? null : <button onClick={() => setMatching(!matching)} className={btnOutline}>Mark matched</button>;
-    if (r.type === "adjustment") return <span className={`text-right text-sm ${r.verdict === "over" || r.verdict === "no_balance" ? "font-semibold text-red-700" : MUTED}`}>{ADJ_TEXT(r)}</span>;
-    const t = r.type === "missing" ? "Clears when Signet shows it" : r.type === "amount_diff" ? (r.paid ? "Paid. Take it up with Signet." : "Not paid yet. Fix it before they pay.") : "Clears when paid";
+    const t = r.type === "missing" ? "Clears when Signet shows it" : r.type === "amount_diff" ? (r.qbBalanceGap ? `QB shows ${money(r.qbBalanceGap.balance)} open, Signet's payments leave ${money(r.qbBalanceGap.expected)}. Check the payment entered in QB.` : r.adjAmount != null && r.paid ? "Signet paid more than the QB invoice. Apply it in QB." : r.paid ? "Paid. Take it up with Signet." : "Not paid yet. Fix it before they pay.") : "Clears when paid";
     return <span className={`text-right text-sm ${MUTED}`}>{t}</span>;
   };
   const doMatch = () => {
@@ -54,9 +44,9 @@ function Row({ r, notes, onSave, sub }) {
         <span className="font-medium">{ISSUE_LABEL[r.type]}</span>
         <span className="flex flex-col gap-0.5"><span>{title}</span><span className={`text-xs ${d.hot ? "font-semibold text-red-700" : MUTED}`}>{d.text}</span></span>
         <span className={MUTED} title="Signet posting date">{fmtMd(r.posted) || "-"}</span>
-        <span className={`text-right tabular-nums ${r.type === "not_in_qb" || (r.type === "adjustment" && r.qbAmount == null) ? MUTED : ""}`} title={r.type === "adjustment" ? "Open balance on the invoice in QuickBooks" : undefined}>{r.type === "not_in_qb" ? "No match" : r.type === "adjustment" && r.qbAmount == null ? "…" : r.qbAmount != null ? money(r.qbAmount) : ""}</span>
+        <span className={`text-right tabular-nums ${r.type === "not_in_qb" ? MUTED : ""}`}>{r.type === "not_in_qb" ? "No match" : r.qbAmount != null ? money(r.qbAmount) : ""}</span>
         <span className={`text-right tabular-nums ${r.type === "missing" ? MUTED : ""}`}>{r.type === "missing" ? "Not there" : r.signetAmount != null ? money(r.signetAmount) : ""}</span>
-        <span className="text-right font-semibold tabular-nums text-red-700" title={r.type === "adjustment" ? "Open balance minus this adjustment" : undefined}>{r.diff ? money(r.diff) : ""}</span>
+        <span className="text-right font-semibold tabular-nums text-red-700" title={r.qbBalanceGap ? "QuickBooks open balance minus what Signet's payments leave open" : undefined}>{r.diff ? money(r.diff) : ""}</span>
         <MemoBox value={memo} onSave={(v) => saveAll({ note: v })} />
         <span className="flex justify-end gap-2">{action()}</span>
       </div>

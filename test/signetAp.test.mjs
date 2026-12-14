@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   TOL, classifyRef, derivePaymentRuns, buildRunView, appliedGap, deriveDeductions, planDeductionWrites, carryOverNote,
   groupByPo, diffSignetRows, parseSignetExport, normalizeSignetRow, expectedPayDate, buildUpcoming, expectedNextRuns,
-  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso, isRepaymentRow, isBillableInvoice, isAdjustmentRow, adjustmentVerdict,
+  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso, isRepaymentRow, isBillableInvoice, isAdjustmentRow,
 } from "../src/utils/signetAp.js";
 
 // row factory (DB-shaped, as stored)
@@ -461,26 +461,43 @@ test("same-name and ADJ repayments link to their chargeback (QC141750/10SKU20609
   assert.equal(isBillableInvoice(R({ vendor_invoice: "692364" })), true);
 });
 
-test("NNNNNNADJ: a top-up toward its invoice's QB open balance, never 'Not in QuickBooks'", () => {
-  const base = R({ vendor_invoice: "692240", amount: 39082.07, po_number: "154124", status: "PAID", payment_date: "2026-06-15" });
-  const adj = R({ vendor_invoice: "692240ADJ", amount: 3870, status: "APPROVED", posting_date: "2026-12-09" });
-  assert.equal(isAdjustmentRow(adj), true);
-  assert.equal(isBillableInvoice(adj), false);
-  assert.equal(isRepaymentRow(adj), false);
+test("NNNNNNADJ is folded into its invoice's own row with Signet's new total (no separate adjustment row)", () => {
+  const rowsFor = (base, adj, qbAmt, balances) => {
+    const qb = [{ num: base.vendor_invoice, type: "Invoice", date: "2026-05-11", name: "Z", memo: "", po: "", amount: qbAmt }];
+    return buildInvoiceIssues({ signet: [base, ...adj], qb, today: "2026-12-14", qbBalances: new Map(balances || []) });
+  };
+  assert.equal(isAdjustmentRow(R({ vendor_invoice: "692240ADJ" })), true);
+  assert.equal(isBillableInvoice(R({ vendor_invoice: "692240ADJ" })), false);
   assert.equal(isAdjustmentRow(R({ vendor_invoice: "692240" })), false);
-  const qb = [{ num: "692240", type: "Invoice", date: "2026-05-11", name: "Z", memo: "", po: "154124", amount: 42952.04 }];
-  const run = (bal) => buildInvoiceIssues({ signet: [base, adj], qb, today: "2026-12-14", qbBalances: new Map(bal ? [["692240", { balance: bal }]] : []) }).filter((i) => i.ref === "692240ADJ");
-  const pending = run(null);
-  assert.equal(pending.length, 1);
-  assert.deepEqual([pending[0].type, pending[0].verdict], ["adjustment", "pending"]);
-  const over = run(3817.2)[0];
-  assert.deepEqual([over.verdict, over.diff, over.qbAmount, over.base, over.baseSignetAmount], ["over", -52.8, 3817.2, "692240", 39082.07]);
-  assert.equal(adjustmentVerdict(98, 235.52).verdict, "partial");
-  assert.equal(adjustmentVerdict(98, 235.52).left, 137.52);
-  assert.equal(adjustmentVerdict(3870, 3869.97).verdict, "clear");
-  assert.equal(adjustmentVerdict(501.6, 0).verdict, "no_balance");
-  // not an issue of any other kind
-  assert.equal(buildInvoiceIssues({ signet: [base, adj], qb, today: "2026-12-14" }).some((i) => i.ref === "692240ADJ" && i.type !== "adjustment"), false);
+
+  // 692104: Signet paid 2765, ADJ 98 -> new total 2863 vs QB 3000.52: still short 137.52, ONE row
+  const b1 = R({ vendor_invoice: "692104", amount: 2765, status: "PAID", po_number: "139861" });
+  const a1 = R({ vendor_invoice: "692104ADJ", amount: 98, status: "APPROVED" });
+  const i1 = rowsFor(b1, [a1], 3000.52);
+  assert.equal(i1.length, 1);
+  assert.deepEqual([i1[0].type, i1[0].ref, i1[0].signetAmount, i1[0].diff, i1[0].adjAmount, i1[0].adjPaid], ["paid_short", "692104", 2863, -137.52, 98, false]);
+
+  // 692436: paid in full, then an extra paid ADJ 501.60 -> new total 67194.75, +501.60, ONE row on the invoice
+  const b2 = R({ vendor_invoice: "692436", amount: 66693.15, status: "PAID" });
+  const a2 = R({ vendor_invoice: "692436ADJ", amount: 501.6, status: "PAID" });
+  const i2 = rowsFor(b2, [a2], 66693.15);
+  assert.equal(i2.length, 1);
+  assert.deepEqual([i2[0].type, i2[0].signetAmount, i2[0].diff, i2[0].direction, i2[0].adjPaid], ["amount_diff", 67194.75, 501.6, "more", true]);
+
+  // 692240: totals agree (39082.07 + 3870 = 42952.07 vs QB 42952.04) but QB's open balance (3817.20) is not what Signet's payments leave (3869.97)
+  const b3 = R({ vendor_invoice: "692240", amount: 39082.07, status: "PAID" });
+  const a3 = R({ vendor_invoice: "692240ADJ", amount: 3870, status: "APPROVED" });
+  assert.equal(rowsFor(b3, [a3], 42952.04).length, 0); // nothing known about QB's balance -> totals agree, no row
+  const i3 = rowsFor(b3, [a3], 42952.04, [["692240", { balance: 3817.2, total: 42952.04 }]]);
+  assert.equal(i3.length, 1);
+  assert.equal(i3[0].type, "amount_diff");
+  assert.deepEqual([i3[0].signetAmount, i3[0].qbAmount, i3[0].diff, i3[0].qbBalanceGap.expected], [42952.07, 42952.04, -52.77, 3869.97]);
+  // balance that matches -> no row
+  assert.equal(rowsFor(b3, [a3], 42952.04, [["692240", { balance: 3869.97, total: 42952.04 }]]).length, 0);
+  // nothing entered yet in QB (balance == total) -> not flagged
+  assert.equal(rowsFor(b2, [a2], 66693.15, [["692436", { balance: 66693.15, total: 66693.15 }]])[0].qbBalanceGap, null);
+  // never an issue of its own
+  assert.equal(i1.concat(i2, i3).some((i) => i.ref.endsWith("ADJ")), false);
 });
 
 test("a number found under the ECOM ZALES customer is not 'Not in QuickBooks'", () => {

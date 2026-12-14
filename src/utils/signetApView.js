@@ -198,7 +198,7 @@ export function disputedSubtitle(items, max = 3) {
 }
 
 const cmpRef = (a, b) => (/^\d+$/.test(a) && /^\d+$/.test(b) ? Number(a) - Number(b) : a.localeCompare(b));
-const ISSUE_ORDER = ["paid_short", "adjustment", "amount_diff", "past_due", "missing", "not_in_qb"];
+const ISSUE_ORDER = ["paid_short", "amount_diff", "past_due", "missing", "not_in_qb"];
 
 /** Issue rows for display: paid-short and not-in-QB lines from the same payment run become one row. */
 export function groupIssues(issues, { grouped = true } = {}) {
@@ -222,7 +222,7 @@ export function groupIssues(issues, { grouped = true } = {}) {
       payDate: items[0].payDate || null, posted: items.map((x) => x.posted).filter(Boolean).sort()[0] || null, due: dues[0] || null, days: Math.max(...items.map((x) => x.days ?? 0)),
       level: items.some((x) => x.level === "red") ? "red" : items.some((x) => x.level === "yellow") ? "yellow" : "ok",
       paid: items.every((x) => x.paid),
-      verdict: items[0].verdict || null, base: items[0].base || null, baseSignetAmount: items[0].baseSignetAmount ?? null, basePaid: items[0].basePaid || null,
+      adjAmount: items[0].adjAmount ?? null, adjPaid: !!items[0].adjPaid, qbBalanceGap: items[0].qbBalanceGap || null,
     };
   });
   return rows.sort((a, b) => ISSUE_ORDER.indexOf(a.type) - ISSUE_ORDER.indexOf(b.type) || b.days - a.days || Math.abs(b.diff ?? 0) - Math.abs(a.diff ?? 0));
