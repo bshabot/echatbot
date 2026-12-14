@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   TOL, classifyRef, derivePaymentRuns, buildRunView, appliedGap, deriveDeductions, planDeductionWrites, carryOverNote,
   groupByPo, diffSignetRows, parseSignetExport, normalizeSignetRow, expectedPayDate, buildUpcoming, expectedNextRuns,
-  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso, isRepaymentRow, isBillableInvoice, isAdjustmentRow,
+  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso, isRepaymentRow, isBillableInvoice, isAdjustmentRow, ISSUE_TOL,
 } from "../src/utils/signetAp.js";
 
 // row factory (DB-shaped, as stored)
@@ -330,8 +330,8 @@ test("missing from Signet ageing: 6 ok, 7 yellow, 14 red; linked/present ones ex
 test("invoice issues: classification, thresholds, tolerance", () => {
   const today = "2026-11-23";
   const signet = [
-    R({ vendor_invoice: "A1", amount: 100.05, status: "APPROVED", po_number: "1", net_due_date: "2026-12-10" }), // within 5¢ → nothing
-    R({ vendor_invoice: "A2", amount: 100.06, status: "APPROVED", po_number: "1", net_due_date: "2026-12-10" }), // 6¢ → amount_diff
+    R({ vendor_invoice: "A1", amount: 100.05, status: "APPROVED", po_number: "1", net_due_date: "2026-12-10" }), // within $3 → nothing
+    R({ vendor_invoice: "A2", amount: 103.01, status: "APPROVED", po_number: "1", net_due_date: "2026-12-10" }), // $3.01 → amount_diff
     R({ vendor_invoice: "A3", amount: 80, status: "APPROVED", po_number: "1", net_due_date: "2026-12-10" }),
     R({ vendor_invoice: "A4", amount: 50, status: "PAID", po_number: "1" }), // paid short
     R({ vendor_invoice: "A5", amount: 120, status: "PAID", po_number: "1" }), // paid over → amount_diff
@@ -507,7 +507,20 @@ test("a number found under the ECOM ZALES customer is not 'Not in QuickBooks'", 
   const run = (qbOther) => buildInvoiceIssues({ signet: [row], qb, today: "2026-12-14", qbOther }).filter((i) => i.ref === "589192706");
   assert.equal(run(undefined)[0].type, "not_in_qb");
   assert.equal(run(ecom).length, 0);
-  const off = new Map([["589192706", { num: "589192706", amount: 12.0 }]]);
-  assert.equal(run(off)[0].type, "paid_short" === run(off)[0].type ? "paid_short" : run(off)[0].type); // amounts are still compared
-  assert.notEqual(run(off)[0].type, "not_in_qb");
+  const off = new Map([["589192706", { num: "589192706", amount: 20.0 }]]);
+  assert.equal(run(off)[0].type, "paid_short"); // amounts are still compared (over $3 apart)
+  assert.equal(run(new Map([["589192706", { num: "589192706", amount: 12.0 }]])).length, 0); // $1.13 apart is noise
+});
+
+test("invoice issues only speak up above $3: up to $3 is ignored", () => {
+  assert.equal(ISSUE_TOL, 3);
+  const mk = (signetAmt, qbAmt) => buildInvoiceIssues({
+    signet: [R({ vendor_invoice: "692423", amount: signetAmt, status: "PAID" })],
+    qb: [{ num: "692423", type: "Invoice", date: "2026-11-01", name: "Z", memo: "", po: "", amount: qbAmt }], today: "2026-12-14",
+  });
+  assert.equal(mk(136293.43, 136293.37).length, 0); // 6 cents
+  assert.equal(mk(22659.58, 22659.48).length, 0);   // 10 cents
+  assert.equal(mk(1003, 1000).length, 0);           // exactly $3.00
+  assert.equal(mk(1003.01, 1000).length, 1);        // 3 dollars and a cent
+  assert.equal(mk(996.5, 1000)[0].type, "paid_short");
 });

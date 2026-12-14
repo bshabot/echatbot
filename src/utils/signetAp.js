@@ -13,6 +13,8 @@ import { classifyRef, repaymentOf, adjustmentOf, DEDUCTION_KINDS } from "./signe
 export { classifyRef };
 
 export { TOL };
+/** Invoice issues only speak up when Signet and QuickBooks differ by MORE than this many dollars (cents-level rounding is noise). */
+export const ISSUE_TOL = 3;
 
 // ── small helpers ──────────────────────────────────────────────────────────
 export const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -476,12 +478,12 @@ export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFr
     if (adjs.length && bal && Number.isFinite(bal.balance) && Number.isFinite(bal.total) && bal.balance < bal.total - TOL) {
       const paidSoFar = r2((r.status === "PAID" ? r.amount : 0) + sum(adjs.filter((a) => a.status === "PAID"), (a) => a.amount));
       const gap = r2(bal.balance - (bal.total - paidSoFar)); // what QB still shows open minus what Signet's payments leave open
-      if (Math.abs(gap) > TOL) qbBalanceGap = { gap, balance: bal.balance, expected: r2(bal.total - paidSoFar) };
+      if (Math.abs(gap) > ISSUE_TOL) qbBalanceGap = { gap, balance: bal.balance, expected: r2(bal.total - paidSoFar) };
     }
-    if (Math.abs(diff) <= TOL && !qbBalanceGap) continue;
-    if (Math.abs(diff) <= TOL) diff = qbBalanceGap.gap; // totals agree; the row is here because QB's open balance is off
+    if (Math.abs(diff) <= ISSUE_TOL && !qbBalanceGap) continue;
+    if (Math.abs(diff) <= ISSUE_TOL) diff = qbBalanceGap.gap; // totals agree; the row is here because QB's open balance is off
     const base = { ref: r.vendor_invoice, vim: r.vim_invoice, po: r.po_number || q.po || "", qbAmount: q.amount, signetAmount: total, diff, date: r.posting_date, posted: r.posting_date || null, due: r.net_due_date, payNo: r.sap_payment_no || null, payDate: r.payment_date || null, adjAmount: adjs.length ? adjAmount : null, adjRefs: adjs.map((a) => a.vendor_invoice), adjPaid, qbBalanceGap };
-    if (qbBalanceGap && Math.abs(r2(total - q.amount)) <= TOL) issues.push({ key: issueKey("amount_diff", r.vendor_invoice), type: "amount_diff", paid: r.status === "PAID", direction: diff < 0 ? "less" : "more", ...base });
+    if (qbBalanceGap && Math.abs(r2(total - q.amount)) <= ISSUE_TOL) issues.push({ key: issueKey("amount_diff", r.vendor_invoice), type: "amount_diff", paid: r.status === "PAID", direction: diff < 0 ? "less" : "more", ...base });
     else if (r.status === "PAID" && diff < 0) issues.push({ key: issueKey("paid_short", r.vendor_invoice), type: "paid_short", ...base });
     else issues.push({ key: issueKey("amount_diff", r.vendor_invoice), type: "amount_diff", paid: r.status === "PAID", direction: diff < 0 ? "less" : "more", ...base });
   }
