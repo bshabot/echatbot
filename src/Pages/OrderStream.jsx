@@ -7,6 +7,7 @@ import { useQbSyncJobStore } from "../store/QbSyncJobStore";
 import usePersistedState from "../Hooks/usePersistedState";
 import { fetchUpsStatuses, refreshUpsTracking, upsChipMeta } from "../utils/upsStatus";
 import { fetchAll } from "../utils/fetchAll";
+import usePermissions from "../Hooks/usePermissions";
 import { createOrderLabels, sandboxCheck, boxesFromStored, packSheetPdf, packetPdf, packingSlipPdf, planBoxes, mergeKey, SERVICES, savePacket } from "../utils/orderstreamLabels";
 
 // OrderStream: Signet dropship orders synced from CommerceHub OrderStream by the
@@ -229,6 +230,8 @@ function SyncCalendar({ batches, value, onPick, onPickDay }) { // batches: [[fir
 
 export default function OrderStream() {
   const { supabase } = useSupabase();
+  const { role } = usePermissions();
+  const isAdmin = role === "admin";
   const [tab, setTab] = usePersistedState("orderstream.tab", "new", (v) => TABS.some((t) => t.key === v));
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -403,6 +406,12 @@ export default function OrderStream() {
     const { error } = await supabase.from("dropship_settings").update({ value: next, updated_at: new Date().toISOString() }).eq("key", "paused");
     if (error) setNote({ kind: "err", text: error.message });
     else setPaused(next);
+  }
+
+  async function retryQb() {
+    const { data, error } = await supabase.rpc("qb_retry_failed_invoices");
+    if (error) setNote({ kind: "err", text: error.message });
+    else { setNote({ kind: "ok", text: `${data} invoice(s) re-queued for QuickBooks.` }); load(); }
   }
 
   async function retry(r) {
@@ -808,6 +817,11 @@ export default function OrderStream() {
       {rows.some((r) => r.qb_status === "failed" || r.qb_status === "needs_review") && (
         <div className="rounded border border-red-200 bg-red-50 p-2 text-sm text-red-700">
           {rows.filter((r) => r.qb_status === "failed" || r.qb_status === "needs_review").length} invoice(s) did not reach QuickBooks - see the QB badge on the order or Settings > OrderStream activity.
+          {isAdmin && rows.some((r) => r.qb_status === "failed") && (
+            <button onClick={retryQb} className="ml-2 inline-flex items-center gap-1 rounded border border-red-300 bg-white px-2 py-0.5 text-xs font-medium text-red-700 hover:bg-red-100">
+              <RotateCcw size={12} /> Retry
+            </button>
+          )}
         </div>
       )}
       <div className="overflow-x-auto rounded border">
