@@ -144,10 +144,11 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid grid-cols-4 gap-4">
+      <div className="grid grid-cols-5 gap-4">
         <Card label={`Not in QB${filtered ? " (filtered)" : ""}`} value={money(sum(by.new, (d) => d.amount))} sub={`${groups.new.length} line items`} />
         <Card label={`Unknown${filtered ? " (filtered)" : ""}`} value={money(sum(by.unknown, (d) => d.amount))} sub={`${groups.unknown.length} in QB, not closed`} />
         <Card label={`Disputed${filtered ? " (filtered)" : ""}`} value={money(sum(by.disputed, (d) => d.amount))} sub={disputedSubtitle(by.disputed)} />
+        <Card label={`Done${filtered ? " (filtered)" : ""}`} value={money(sum(by.done, (d) => d.amount))} sub={`${arrange(by.done).length} line items`} />
         <Card label={`Repayment coming${filtered ? " (filtered)" : ""}`} value={money(sum(coming, (r) => r.amount))} sub={repaymentsSubtitle(coming)} />
       </div>
       <div className="flex flex-wrap items-center gap-3">

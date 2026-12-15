@@ -25,14 +25,15 @@ function Row({ r, notes, onSave, sub }) {
   const saveAll = (patch) => r.items.forEach((i) => onSave(i.key, patch));
   const d = detailLine(r);
   const title = r.count > 1 ? (r.type === "paid_short" ? `${r.count} invoices` : `${r.count} Signet lines`) : r.items[0].ref;
+  const doneBtn = <button onClick={() => saveAll({ issue_status: "done" })} className={btnOutline} title="Hide this from Open. It moves to Done.">Mark done</button>;
   const action = () => {
+    if (sub === "done") return <button onClick={() => saveAll({ issue_status: "open" })} className={btnOutline} title="Put it back in Open">Reopen</button>;
     if (r.type === "paid_short") {
-      if (sub === "done") return null;
-      return (<><PostButton>Add to QB</PostButton>{sub === "open" && <button onClick={() => saveAll({ issue_status: "disputed" })} className={btnDanger}>Dispute</button>}</>);
+      return (<><PostButton>Add to QB</PostButton>{sub === "open" && <button onClick={() => saveAll({ issue_status: "disputed" })} className={btnDanger}>Dispute</button>}{doneBtn}</>);
     }
-    if (r.type === "not_in_qb") return sub === "done" ? null : <button onClick={() => setMatching(!matching)} className={btnOutline}>Mark matched</button>;
+    if (r.type === "not_in_qb") return <><button onClick={() => setMatching(!matching)} className={btnOutline}>Mark matched</button>{doneBtn}</>;
     const t = r.type === "missing" ? "Clears when Signet shows it" : r.type === "amount_diff" ? (r.qbBalanceGap ? `QB shows ${money(r.qbBalanceGap.balance)} open, Signet's payments leave ${money(r.qbBalanceGap.expected)}. Check the payment entered in QB.` : r.adjAmount != null && r.paid ? "Signet paid more than the QB invoice. Apply it in QB." : r.paid ? "Paid. Take it up with Signet." : "Not paid yet. Fix it before they pay.") : "Clears when paid";
-    return <span className={`text-right text-sm ${MUTED}`}>{t}</span>;
+    return <><span className={`text-right text-sm ${MUTED}`}>{t}</span>{doneBtn}</>;
   };
   const doMatch = () => {
     r.items.forEach((i) => { const n = (nums[i.key] || "").trim(); if (n) onSave(i.key, { linked_ref: n, issue_status: "done" }); });
@@ -89,9 +90,10 @@ export default function IssuesTab({ issues, notes, qb, onSave }) {
           QuickBooks is not loaded{qb.error ? ` (${qb.error})` : ""}, so only Past due can be shown. The other issue types need the QB side.
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-3"><SubTabs value={sub} onChange={setSub} items={[{ id: "open", label: "Open", count: c.open }, { id: "disputed", label: "Disputed" }, { id: "done", label: "Done" }]} />
+      <div className="flex flex-wrap items-center gap-3"><SubTabs value={sub} onChange={setSub} items={[{ id: "open", label: "Open", count: c.open }, { id: "disputed", label: "Disputed", count: c.disputed }, { id: "done", label: "Done", count: c.done }]} />
         <SearchBox value={q} onChange={setQ} label="Search invoice issues" placeholder="Search invoice, PO, issue, memo, amount, date…" />
       </div>
+      {sub === "done" && <div className="-mt-3 text-sm text-gray-600">Done: {list.length} {list.length === 1 ? "item" : "items"} · <span className="font-semibold text-gray-900">{money(list.reduce((t, r) => t + Math.abs(Number(r.diff) || 0), 0))}</span> total difference{q.trim() ? " (filtered)" : ""}</div>}
       <div className="overflow-x-auto">
         <div className="min-w-[1170px]">
           <div className={`${GRID} ${headCls}`}><span>Issue</span><span>Invoice</span><span>Posted</span><span className="text-right">QuickBooks</span><span className="text-right">Signet</span><span className="text-right">Difference</span><span>Memo</span><span /></div>

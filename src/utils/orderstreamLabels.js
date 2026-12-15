@@ -9,6 +9,7 @@
 //  - pack sheet: label top half 6x4 in (left 1200x800 px of the UPS GIF), items bottom half
 
 import { createUpsLabels, loadJsPdf } from "./upsLabels";
+import { P4W, P4H, SLIP_CROPS, drawInvoice4x6, parseSlip, slipPageData, cropTrim } from "./label4x6";
 
 export const SERVICES = [
   { code: "03", label: "UPS Ground", osCode: "UG" },
@@ -461,6 +462,8 @@ export async function packetPdf(supabase, boxes, filename = "Zales dropship prin
   // One sheet per label, never two: drop any box whose tracking number is already in the packet.
   const seen = new Set();
   boxes = boxes.filter((b) => !b.tracking || (seen.has(b.tracking) ? false : (seen.add(b.tracking), true)));
+  // Settings > Printer > "Dropship label size" picks the layout. Read fresh each time so a change applies right away.
+  if ((await labelSizeSetting(supabase)) === "4x6") return packet4x6(supabase, boxes, filename);
   const { doc, boxes: used } = await buildPackSheet(boxes);
   const { PDFDocument } = await import("pdf-lib");
   const out = await PDFDocument.create();
@@ -501,6 +504,102 @@ export async function packetPdf(supabase, boxes, filename = "Zales dropship prin
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   return { pages: out.getPageCount(), expected, missing, bytes, filename, pos: allPos, trackings: used.map((b) => b.tracking).filter(Boolean) };
+}
+
+// ---- 4x6 label printer packet --------------------------------------------------------------------------------
+// settings.options.dropshipLabelSize: "letter" (default) or "4x6". Anything else counts as letter.
+export async function labelSizeSetting(supabase) {
+  const { data, error } = await supabase.from("settings").select("options").eq("id", 1).single();
+  if (error) throw new Error("Could not read the label size setting: " + error.message);
+  return data?.options?.dropshipLabelSize === "4x6" ? "4x6" : "letter";
+}
+
+// The 1200x800 landscape label turned a quarter turn clockwise = an upright 800x1200 (4x6 in at 200 dpi) page.
+async function labelPortraitPng(b64) {
+  const img = new Image();
+  img.src = await labelPng(b64);
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = 800;
+  canvas.height = 1200;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, 800, 1200);
+  ctx.translate(800, 0);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(img, 0, 0, 1200, 800);
+  return canvas.toDataURL("image/png");
+}
+
+const cityLine = (s) => `${s.city}, ${s.state} ${s.zip}`;
+
+// Per box: page 1 = the label (full 4x6 page), then one 4x6 Banter-style invoice per PO, built from the stored Signet slip.
+// Same safety rules as the letter packet: never print without a slip, exact page count check, one sheet per tracking number.
+async function packet4x6(supabase, boxes, filename) {
+  const used = boxes.filter((b) => b.labelB64);
+  if (!used.length) throw new Error("no label images to print");
+  const allPos = [...new Set(used.flatMap((b) => b.pos.map(String)))];
+  const { found, missing } = await findSlipPages(supabase, allPos);
+  if (missing.length) {
+    const err = new Error(`Not printed: no packing slip yet for PO ${missing.join(", ")}. The robot downloads slips from OrderStream; try again after the next sync.`);
+    err.missingPos = missing;
+    throw err;
+  }
+  const letterHint = " Switch the label size to Letter in Settings > Printer to print this one.";
+  const jsPDF = await loadJsPdf();
+  const doc = new jsPDF({ unit: "pt", format: [P4W, P4H], orientation: "portrait" });
+  doc.setProperties({ title: "Zales dropship 4x6 packet" });
+  const pdfCache = new Map();
+  let pages = 0;
+  const newPage = () => { if (pages > 0) doc.addPage([P4W, P4H], "portrait"); pages++; };
+
+  for (const b of used) {
+    newPage();
+    doc.addImage(await labelPortraitPng(b.labelB64), "PNG", 0, 0, P4W, P4H, undefined, "FAST");
+    const shipLines = [b.shipTo.name, [b.shipTo.address1, b.shipTo.address2].filter(Boolean).join(" "), cityLine(b.shipTo), "US"];
+    const service = String(b.jobs[0]?.detail?.requested_method || "UPS Ground").replace(/,.*$/, "").trim();
+    for (const po of b.pos.map(String)) {
+      const hit = found.get(po);
+      if (hit.pageIndexes.length !== 1) throw new Error(`PO ${po}: its packing slip runs ${hit.pageIndexes.length} pages, which does not fit a 4x6 invoice.${letterHint}`);
+      const poItems = b.items.filter((i) => String(i.po) === po).sort((x, y) => (x.line || 0) - (y.line || 0));
+      if (!poItems.length || poItems.length > 3) throw new Error(`PO ${po}: ${poItems.length} item lines does not fit a 4x6 invoice.${letterHint}`);
+      const { items, canvas, scale } = await slipPageData(hit.bytes, hit.pageIndexes[0], pdfCache);
+      try {
+        const s = parseSlip(items);
+        if (!s.ord || !s.date || s.priceRows.length < poItems.length) {
+          throw new Error(`PO ${po}: could not read the order number, date or prices off its packing slip.${letterHint}`);
+        }
+        newPage();
+        drawInvoice4x6(doc, {
+          po,
+          ord: s.ord,
+          date: s.date,
+          service,
+          bill: s.bill.length ? s.bill : shipLines,
+          ship: s.ship.length ? s.ship : shipLines,
+          returnFrom: s.ship.length ? s.ship.slice(0, 4) : shipLines,
+          items: poItems.map((i) => ({ qty: i.qty, vendor_sku: i.vendor_sku, merchant_sku: i.merchant_sku, description: i.description, size: ringSizeOf(i.vendor_sku) })),
+          priceRows: s.priceRows,
+          logo: cropTrim(canvas, scale, ...SLIP_CROPS.logo),
+          ordBar: cropTrim(canvas, scale, ...SLIP_CROPS.ordBar),
+          retBar: cropTrim(canvas, scale, ...SLIP_CROPS.retBar),
+        });
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+    }
+  }
+  for (const d of pdfCache.values()) d.destroy?.();
+  const expected = used.length + used.reduce((t, b) => t + b.pos.length, 0); // 1 label page per box + 1 invoice per PO
+  if (pages !== expected) throw new Error(`Packet not printed: built ${pages} pages, expected ${expected}.`);
+  const bytes = new Uint8Array(doc.output("arraybuffer"));
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return { pages, expected, missing, bytes, filename, pos: allPos, trackings: used.map((b) => b.tracking).filter(Boolean), size: "4x6" };
 }
 
 // Save the finished packet (exact bytes that were downloaded) to dropship_packets. Best-effort: returns the id or null.

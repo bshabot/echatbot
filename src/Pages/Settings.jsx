@@ -1739,6 +1739,51 @@ export default function Settings() {
 
       {/* ---------------- printer ---------------- */}
       {tab === "printer" && (
+        <>
+        <Card
+          title="Dropship label size"
+          hint="Page size for the Zales / Banter.com print packet on the OrderStream page"
+        >
+          <div className="grid gap-2.5 max-w-xl">
+            {[
+              {
+                id: "letter",
+                title: "Letter (8.5 x 11)",
+                desc: "One sheet per box: label on top, items below, then the Banter invoice.",
+              },
+              {
+                id: "4x6",
+                title: "4 x 6 label printer",
+                desc: "Page 1 is the shipping label, page 2 is the Banter-style invoice, both 4 x 6. Print at actual size (100%) on 4 x 6 paper.",
+              },
+            ].map((o) => {
+              const selected = (formData?.dropshipLabelSize === "4x6" ? "4x6" : "letter") === o.id;
+              return (
+                <label
+                  key={o.id}
+                  className={`flex items-start gap-3 rounded-lg border px-3.5 py-3 cursor-pointer ${
+                    selected ? "border-gray-800 bg-gray-50" : "border-gray-200 hover:border-gray-300"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="dropshipLabelSize"
+                    className="mt-1"
+                    checked={selected}
+                    onChange={() => setFormData((prev) => ({ ...prev, dropshipLabelSize: o.id }))}
+                  />
+                  <span>
+                    <span className="block text-[13px] font-semibold text-gray-900">{o.title}</span>
+                    <span className="block text-[12.5px] text-gray-500 mt-0.5">{o.desc}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          <p className="text-[12px] text-gray-500 mt-3">
+            Applies to every print and reprint of the packet. Save changes to apply it.
+          </p>
+        </Card>
         <Card
           title="Zebra tag printer"
           hint="Only works on the computer the printer is plugged into"
@@ -1761,6 +1806,7 @@ export default function Settings() {
             {calibrating ? "Calibrating..." : "Calibrate printer"}
           </button>
         </Card>
+        </>
       )}
       </fieldset>
 
