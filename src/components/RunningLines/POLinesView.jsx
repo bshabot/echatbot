@@ -614,6 +614,19 @@ export default function POLinesView({ po, onClose, onUpdate }) {
         }
       }
 
+      // No running-line / cost-sheet match (e.g. sales orders — the running
+      // line data is gone): fall back to Signet's PO unit price x upcharge.
+      // Only when "Add upcharge %" is ticked; capToSignet below keeps it
+      // inside MAX_OVER_SIGNET_PCT.
+      if (
+        newBill == null &&
+        !e.sku &&
+        upchargeOn &&
+        Number(e.line.unit_price) > 0
+      ) {
+        newBill = Number(e.line.unit_price) * (1 + upchargePct / 100);
+      }
+
       // Signet-price floor (Brian's rule, 2026-06-05): if Signet's own PO price
       // is HIGHER than our computed new bill, bill THEIR number — never hand a
       // billing mistake back. Applies to every line, including ones where the
@@ -663,7 +676,7 @@ export default function POLinesView({ po, onClose, onUpdate }) {
         deltaTotal,
       };
     });
-  }, [enriched, silverLock, goldLock, po, newSilver, newGold, upchargePct, baselineMode]);
+  }, [enriched, silverLock, goldLock, po, newSilver, newGold, upchargePct, upchargeOn, baselineMode]);
 
   // PO-level reconciliation summary
   const summary = useMemo(() => {
