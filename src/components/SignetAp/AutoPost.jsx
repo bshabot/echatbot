@@ -1,5 +1,5 @@
-// Auto-post controls for the Signet page: the on/off bar, the "Post / Skip this time" question, and the result summary.
-// The switches are saved per browser (usePersistedState). Nothing here talks to QuickBooks; useSignetAp does.
+// Auto-post controls for the Signet page: the bar, the "Post / Skip this time" question, and the result summary.
+// Nothing here talks to QuickBooks; useSignetAp does.
 import { AUTO_CAP, autoPromptText } from "../../utils/signetQbPost";
 import { btnOutline, btnPrimary } from "./ui";
 
@@ -9,17 +9,11 @@ export function AutoPostBar({ ap, qbEnabled }) {
   const off = !qbEnabled;
   return (
     <div className={`flex flex-wrap items-center gap-x-5 gap-y-1 ${box} border-gray-200 bg-gray-50`}>
-      <span className={`rounded border px-1.5 py-0.5 text-xs font-semibold ${ap.handsOff && !off ? "border-amber-300 bg-amber-100 text-amber-800" : "border-gray-300 bg-gray-100 text-gray-600"}`}>
-        {off ? "QuickBooks off" : ap.handsOff ? "Posts automatically after upload" : "Asks before posting"}
-      </span>
+      <span className="rounded border border-gray-300 bg-gray-100 px-1.5 py-0.5 text-xs font-semibold text-gray-600">{off ? "QuickBooks off" : "Asks before posting"}</span>
       {off ? (
         <span className="text-sm text-gray-600">The QuickBooks integration is off in Settings, so chargebacks can&apos;t be posted from here.</span>
       ) : (
         <>
-          <label className="flex min-h-[32px] items-center gap-2">
-            <input type="checkbox" checked={ap.handsOff} onChange={(e) => ap.setHandsOff(e.target.checked)} />
-            Skip the question and post automatically after upload
-          </label>
           <button onClick={ap.runNow} disabled={ap.busy} className="min-h-[32px] text-sm text-blue-600 underline disabled:opacity-50">{ap.busy ? "Posting…" : "Post eligible now"}</button>
           <span className="text-xs text-gray-600">After each upload you are asked before anything is posted. CB numbers that fit and LP late charges only (max {AUTO_CAP} per run); the rest stays here for review.</span>
         </>

@@ -148,7 +148,7 @@ test("invoice 692320 paid short once; 692371 within tolerance is equal", () => {
   assert.equal(issues[0].key, "issue:paid_short:692320");
 });
 
-test("RP linking: repayment coming with due date, then Done/repaid once RP is PAID", () => {
+test("RP linking: repayment coming with due date, a PAID RP never closes it", () => {
   const ref = "LP164710SKU20608766260922";
   const cr = R({ type: "CREDIT", vendor_invoice: ref, amount: 500, po_number: "164710", posting_date: "2026-10-05" });
   const rpApproved = R({ vendor_invoice: ref + "RP", amount: 500, status: "APPROVED", net_due_date: "2026-12-04", posting_date: "2026-11-20" });
@@ -157,33 +157,16 @@ test("RP linking: repayment coming with due date, then Done/repaid once RP is PA
   assert.equal(d[0].repayment_vim_invoice, rpApproved.vim_invoice);
   assert.equal(d[0].repayment_due_date, "2026-12-04");
   assert.equal(d[0].repaid, false);
-  assert.equal(d[0].initial_status, "new");
   // stored row is New; first plan inserts it
   let plan = planDeductionWrites(d, []);
   assert.equal(plan.inserts.length, 1);
   const stored = { ...plan.inserts[0], note: "keep me" };
-  // RP line gets PAID → automatic move to done/repaid, logged by system
-  const rpPaid = { ...rpApproved, status: "PAID" };
-  d = deriveDeductions([cr, rpPaid]);
+  // RP line gets PAID: only derived columns may change; status stays until a person clicks Repaid
+  d = deriveDeductions([cr, { ...rpApproved, status: "PAID" }]);
+  assert.equal(d[0].repaid, true);
   plan = planDeductionWrites(d, [stored]);
-  assert.equal(plan.repaid.length, 1);
-  assert.deepEqual([plan.repaid[0].status, plan.repaid[0].done_reason], ["done", "repaid"]);
-  assert.equal(plan.logs[0].who, "system");
-  assert.ok(!("note" in plan.repaid[0]));
-});
-
-test("history: old repaid → Done/history; old unrepaid → New; recent repaid → Done/repaid", () => {
-  const mk = (ref, posted, withPaidRp) => {
-    const rows = [R({ type: "CREDIT", vendor_invoice: ref, amount: 10, posting_date: posted, po_number: "1" })];
-    if (withPaidRp) rows.push(R({ vendor_invoice: ref + "RP", amount: 10, status: "PAID" }));
-    return deriveDeductions(rows)[0];
-  };
-  const a = mk("CB01000001", "2025-12-01", true);
-  assert.deepEqual([a.initial_status, a.initial_done_reason], ["done", "history"]);
-  const b = mk("CB01000002", "2025-12-01", false);
-  assert.deepEqual([b.initial_status, b.initial_done_reason], ["new", null]);
-  const c = mk("CB01000003", "2026-03-01", true);
-  assert.deepEqual([c.initial_status, c.initial_done_reason], ["done", "repaid"]);
+  assert.ok(plan.updates.every((u) => !("status" in u) && !("done_reason" in u) && !("note" in u)));
+  assert.equal(planDeductionWrites(d, []).inserts[0].status, "new");
 });
 
 test("charged before: QC141750/10SKU20609567 vs 141750/10QCCB (same PO + line + amount)", () => {
@@ -243,7 +226,7 @@ test("idempotency: derived runs/deductions rewrite nothing; user fields preserve
   assert.equal(p1.inserts.length, 1);
   const stored = { ...p1.inserts[0], status: "disputed", note: "calling Signet", follow_up_date: "2026-12-01", qb_txn_id: "TX1" };
   const p2 = planDeductionWrites(deriveDeductions(rows), [{ ...stored, amount: "40.00" }]);
-  assert.deepEqual([p2.inserts.length, p2.updates.length, p2.repaid.length, p2.logs.length], [0, 0, 0, 0]);
+  assert.deepEqual([p2.inserts.length, p2.updates.length, p2.logs.length], [0, 0, 0]);
   // Signet reprices the credit → only derived columns move; no status/note keys in the patch
   const p3 = planDeductionWrites(deriveDeductions([{ ...cr, amount: 45 }, inv]), [stored]);
   assert.equal(p3.updates.length, 1);
@@ -427,15 +410,6 @@ test("data window: a 2026 RP whose deduction is pre-2026 is unlinked, shown only
 test("QB window never reaches before DATA_START", () => {
   assert.equal(qbWindowStart("2026-02-10", 150), "2026-01-01");
   assert.equal(qbWindowStart("2026-11-23", 150), "2026-06-26");
-});
-
-test("a later upload never flips a Disputed or Done row; only New closes on repayment", () => {
-  const base = { vim_invoice: "1", type: "price_variance", reference: "CB1", po_number: null, sku: null, line: null, amount: 5, repayment_vim_invoice: "2", repayment_due_date: null, charged_before_of: null, linked_invoice: null, repaid: true, initial_status: "done", initial_done_reason: "repaid" };
-  const ex = (status) => ({ ...base, status, done_reason: null });
-  assert.equal(planDeductionWrites([base], [ex("new")]).repaid.length, 1);
-  assert.equal(planDeductionWrites([base], [ex("disputed")]).repaid.length, 0);
-  assert.equal(planDeductionWrites([base], [ex("done")]).repaid.length, 0);
-  assert.equal(planDeductionWrites([base], [ex("disputed")]).logs.length, 0);
 });
 
 test("same-name and ADJ repayments link to their chargeback (QC141750/10SKU20609567)", () => {

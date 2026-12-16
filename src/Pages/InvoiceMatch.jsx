@@ -57,6 +57,7 @@ export default function InvoiceMatch() {
             {sa.busy === "upload" ? "Saving…" : "Upload export"}
             <input type="file" accept=".xlsx,.xls" className="hidden" onChange={onFile} />
           </label>
+          {qb.pulledAt && <span className={`mr-2 text-sm ${qb.status === "error" ? "font-semibold text-amber-700" : "text-gray-600"}`}>QuickBooks as of {updatedText(qb.pulledAt)}</span>}
           <button onClick={sa.fetchQb} disabled={qb.status === "loading"} className={link} title={`Pulls QuickBooks invoices back to the start of the Signet data (office network)`}>
             {qb.status === "loading" ? "Pulling QB…" : qb.status === "ok" ? "Refresh QB" : qb.status === "error" ? "QB not reachable, retry" : qb.status === "off" ? "QB is off (Settings)" : "Load QB"}
           </button>
@@ -82,7 +83,7 @@ export default function InvoiceMatch() {
           {sa.loaded && rows.length > 0 && (
             <>
               {tab === "payments" && <PaymentsTab rows={rows} runs={runs} deductions={sa.deductions} qb={qb} qbFrom={qbFrom} linked={linked} upcoming={upcoming} missing={missing} today={today} qbEnabled={sa.qbEnabled} paymentPost={{ loadPayments: sa.loadQbPayments, lookUp: sa.lookUpCreditMemos, preview: sa.previewPayment, create: sa.createPaymentInQb }} />}
-              {tab === "chargebacks" && <ChargebacksTab deductions={sa.deductions} rowsByVim={rowsByVim} onDispute={sa.disputeDeductions} onUndispute={sa.undisputeDeductions} onNote={sa.saveDeductionNote} onMarkDone={sa.markDone} qbEnabled={sa.qbEnabled} onQbPreview={sa.previewQb} onQbCreate={sa.createInQb} memoEdit={{ load: sa.loadCmForMemo, preview: sa.previewMemoEdit, update: sa.updateMemoInQb }} />}
+              {tab === "chargebacks" && <ChargebacksTab deductions={sa.deductions} rowsByVim={rowsByVim} onDispute={sa.disputeDeductions} onUndispute={sa.undisputeDeductions} onNote={sa.saveDeductionNote} onMarkDone={sa.markDone} onRepaid={sa.markRepaid} qbEnabled={sa.qbEnabled} onQbPreview={sa.previewQb} onQbCreate={sa.createInQb} memoEdit={{ load: sa.loadCmForMemo, preview: sa.previewMemoEdit, update: sa.updateMemoInQb }} />}
               {tab === "issues" && <IssuesTab issues={issues} notes={notes} qb={qb} onSave={sa.saveNoteRow} />}
             </>
           )}

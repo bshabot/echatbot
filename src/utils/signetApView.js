@@ -177,8 +177,8 @@ export function repaymentsComingGroups(list) {
 }
 
 /** Muted row line: "repayment of <reference> coming 12/11" (one chargeback) or a summary for a group. */
-export function repaymentLine(items) {
-  const c = items.filter((d) => d.status !== "done" && d.repayment_vim_invoice);
+export function repaymentLine(items, rowsByVim) {
+  const c = items.filter((d) => d.status !== "done" && d.repayment_vim_invoice && rowsByVim?.get(d.repayment_vim_invoice)?.status !== "PAID");
   if (!c.length) return "";
   const due = c.map((d) => d.repayment_due_date).filter(Boolean).sort()[0];
   const when = due ? ` coming ${fmtMd(due)}` : " coming";
@@ -276,6 +276,8 @@ const inQb = (d) => !!(d.qb_cm_ref || d.qb_txn_id);
 export const isInQb = inQb;
 /** How many of these are not in QuickBooks yet. */
 export const notInQbCount = (items) => items.filter((d) => !inQb(d)).length;
+/** Repaid tab (marked by hand, or older rows closed as repaid). Kept apart from Done and out of every total. */
+export const isRepaid = (d) => d.status === "done" && (d.done_reason === "repaid" || d.done_reason === "history");
 /** The confirm before "Mark done": { needsConfirm, message }. */
 export function markDoneConfirm(items) {
   const n = notInQbCount(items);

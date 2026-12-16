@@ -85,7 +85,7 @@ export default function IssuesTab({ issues, notes, qb, onSave }) {
   const list = useMemo(() => c.rows[sub].filter((r) => textMatches([ISSUE_LABEL[r.type], r.type, r.refs, r.po, r.posted, r.payDate, r.due, r.qbAmount, r.signetAmount, r.diff, r.items.map((i) => notes[i.key]?.note || notes[`invoice:${i.ref}`]?.note)], q)), [c.rows, sub, q, notes]);
   return (
     <div className="flex flex-col gap-6">
-      {qb.status !== "ok" && (
+      {!qb.invoices && (
         <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
           QuickBooks is not loaded{qb.error ? ` (${qb.error})` : ""}, so only Past due can be shown. The other issue types need the QB side.
         </div>

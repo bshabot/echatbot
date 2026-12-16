@@ -2,7 +2,6 @@
 // and holds every Supabase write (deduction memo/dispute, issue memo/status, Compare notes).
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as XLSX from "xlsx";
-import usePersistedState from "../../Hooks/usePersistedState";
 import { useSupabase } from "../SupaBaseProvider";
 import { useAlert } from "../Alerts/AlertContext";
 import { useGenericStore } from "../../store/VendorStore";
@@ -45,10 +44,6 @@ export default function useSignetAp() {
   const [data, setData] = useState({ rows: [], runs: [], deductions: [], notes: {}, loaded: false });
   const [qb, setQb] = useState({ status: "idle", invoices: null, error: null, payments: null });
   const [busy, setBusy] = useState("");
-  // Auto-post settings: saved per browser (same mechanism as the page's other settings). OFF by default; "ask first" ON by default.
-  // The question after every upload is the safety step. The only setting: skip the question (hands-off, default OFF).
-  // New key on purpose: the old "signetap.autopost" ON value must never silently turn into hands-off.
-  const [handsOff, setHandsOff] = usePersistedState("signetap.autopost.handsoff", false, (v) => typeof v === "boolean");
   const [autoPrompt, setAutoPrompt] = useState(null); // plan waiting for the "Post / Skip this time" answer
   const [autoResult, setAutoResult] = useState(null);
   const [autoBusy, setAutoBusy] = useState(false);
@@ -103,25 +98,44 @@ export default function useSignetAp() {
     })();
     return () => { dead = true; };
   }, [adjKey, qb.status]);
+  // The last good pull is saved (one row), so the page opens from it and never goes blank when QB is unreachable.
+  useEffect(() => {
+    if (!supabase) return;
+    (async () => {
+      const { data: snap, error } = await supabase.from("signet_qb_snapshot").select("*").eq("id", 1).maybeSingle();
+      if (error || !snap) return; // table not created yet, or nothing saved
+      setQb((q) => (q.pulledAt ? q : { ...q, invoices: snap.invoices, ecom: new Map((snap.ecom || []).map((x) => [x.num, x])), pulledAt: snap.pulled_at }));
+    })();
+  }, [supabase]);
+  const saveQbSnapshot = useCallback(async (invoices, ecom, pulledAt) => {
+    if (!invoices.length) return; // never replace a good copy with an empty pull
+    const row = { id: 1, invoices, pulled_at: pulledAt, pulled_by: who, ...(ecom ? { ecom } : {}) };
+    const { error } = await supabase.from("signet_qb_snapshot").upsert(row);
+    if (error) console.warn("Couldn't save the QuickBooks copy:", error.message);
+  }, [supabase, who]);
   const fetchQb = useCallback(async () => {
-    if (!isQbEnabled(settings)) return setQb({ status: "off", invoices: null, error: null, payments: null });
+    if (!isQbEnabled(settings)) return setQb((q) => ({ ...q, status: "off", error: null, payments: null }));
     setQb((q) => ({ ...q, status: "loading", error: null }));
     try {
       const today = localToday();
       const res = await fetchQbArTxns({ settings, dateFrom: addDays(DATA_START, -QB_PULL_BUFFER_DAYS), dateTo: today }); // matched by invoice number, so the QB invoice date may be well before the Signet posting date
-      setQb((q) => ({ ...q, status: "ok", invoices: qbInvoicesFrom(res.rows), error: null }));
+      const invoices = qbInvoicesFrom(res.rows), pulledAt = new Date().toISOString();
+      let ecomList = null;
+      setQb((q) => ({ ...q, status: "ok", invoices, pulledAt, error: null }));
       // Dropship / ecom invoices live under a second QB customer (ECOM ZALES). Only used to answer "is this number in QB?",
       // so a failure here just leaves those numbers unchecked as before.
       try {
         const ec = await fetchQbArTxns({ settings, dateFrom: addDays(DATA_START, -QB_PULL_BUFFER_DAYS), dateTo: today, entity: QB_ECOM_CUSTOMER });
-        setQb((q) => ({ ...q, ecom: new Map(qbInvoicesFrom(ec.rows).map((x) => [x.num, x])) }));
+        ecomList = qbInvoicesFrom(ec.rows);
+        setQb((q) => ({ ...q, ecom: new Map(ecomList.map((x) => [x.num, x])) }));
       } catch { /* leave ecom as it was */ }
+      await saveQbSnapshot(invoices, ecomList, pulledAt);
       await loadQbPayments();
     } catch (e) {
-      setQb({ status: "error", invoices: null, error: e.message, payments: null });
+      setQb((q) => ({ ...q, status: "error", error: e.message, payments: null })); // keep the saved invoices
       err(`QuickBooks: ${e.message} (needs the office network). Signet-only parts still work.`);
     }
-  }, [settings, err, loadQbPayments]);
+  }, [settings, err, loadQbPayments, saveQbSnapshot]);
   useEffect(() => { // pull QB once, automatically, when the saved data is in and QB is on
     if (data.loaded && settings && !qbTried.current) { qbTried.current = true; fetchQb(); }
   }, [data.loaded, settings, fetchQb]);
@@ -154,11 +168,10 @@ export default function useSignetAp() {
       const plan = planDeductionWrites(deriveDeductions(fresh), exDed.map(normDed), { notes: Object.fromEntries(noteRows.map((n) => [n.note_key, n])), now });
       for (const c of chunks(plan.inserts, 500)) must(await supabase.from("signet_deductions").insert(c), "Saving new chargebacks");
       for (const c of chunks(plan.updates, 500)) must(await supabase.from("signet_deductions").upsert(c), "Updating chargebacks");
-      for (const c of chunks(plan.repaid, 500)) must(await supabase.from("signet_deductions").upsert(c), "Moving repaid chargebacks to Done");
       for (const c of chunks(plan.logs, 500)) must(await supabase.from("signet_deduction_log").insert(c), "Saving log");
       await load();
       showAlert(`Signet export: ${d.inserts.length} new, ${d.updates.length} changed, ${d.touched.length} unchanged lines${parsed.skipped ? `, ${parsed.skipped} skipped (no Vim Invoice#)` : ""}${tooOld.length ? `, ${tooOld.length} skipped (before ${DATA_START})` : ""}. ${plan.inserts.length} new chargebacks.`);
-      autoAfterUpload.current?.(); // asks "Post N chargebacks?" when there are eligible ones (no-op if QB is off)
+      autoAfterUpload.current?.(); // only asks: "Post N chargebacks?" when there are eligible ones (no-op if QB is off)
     } catch (e) {
       err(`Upload failed: ${e.message}`);
     } finally {
@@ -186,6 +199,8 @@ export default function useSignetAp() {
   // "Mark done" by hand: status -> done with no done_reason (the DB only allows repaid/added_to_qb/history, so no migration);
   // the log line says it was by hand and whether it was in QuickBooks.
   const markDone = (items) => patchDeductions(items, { status: "done", done_reason: null }, (x) => ({ from_value: x.status, to_value: `done (marked done by hand${x.qb_cm_ref || x.qb_txn_id ? `, in QuickBooks ${x.qb_cm_ref || ""}`.trimEnd() : ", not in QuickBooks"})` }));
+  // Repaid is a person's click only (an upload never sets it). done_reason "repaid" is what the Repaid tab lists.
+  const markRepaid = (items) => patchDeductions(items, { status: "done", done_reason: "repaid" }, (x) => ({ from_value: x.status, to_value: "repaid (marked by hand)" }));
   const saveDeductionNote = (items, note) => patchDeductions(items, { note: note || null }, (x) => ({ from_value: `note: ${(x.note || "").slice(0, 300)}`, to_value: `note: ${note.slice(0, 300)}` }));
 
   // ── QuickBooks: credit memo per chargeback / invoice per repayment. DRY RUN unless the confirm click calls createInQb. ──
@@ -333,19 +348,18 @@ export default function useSignetAp() {
       setAutoBusy(false);
     }
   };
-  // Plan, then either ask ("Post / Skip this time") or go straight ahead when "ask first" is off.
-  const autoPostNow = async ({ fromUpload = false } = {}) => {
+  // Plan, then ask ("Post / Not now").
+  const autoPostNow = async () => {
     if (!isQbEnabled(settings)) return;
     try {
       const planned = await planNow();
       if (!planned.plan.toPost.length) { setAutoResult({ posted: [], skippedLater: [], stopped: null, notAttempted: 0, skipped: [], waiting: planned.plan.waiting, empty: true }); return; }
-      if (fromUpload && handsOff) await runAuto(planned);
-      else setAutoPrompt(planned);
+      setAutoPrompt(planned); // nothing posts without the click on this question
     } catch (e) {
       err(`Auto-post couldn't start: ${e.message}`);
     }
   };
-  autoAfterUpload.current = () => autoPostNow({ fromUpload: true }); // always the latest closure (settings)
+  autoAfterUpload.current = () => autoPostNow(); // always the latest closure (settings)
   const confirmAuto = async () => {
     const shown = autoPrompt;
     setAutoPrompt(null);
@@ -374,5 +388,5 @@ export default function useSignetAp() {
     return !error;
   };
 
-  return { ...data, qb, qbBalances, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, lookUpCreditMemos, loadQbPayments, previewPayment, createPaymentInQb, autoPost: { handsOff, setHandsOff, prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
+  return { ...data, qb, qbBalances, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, markRepaid, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, lookUpCreditMemos, loadQbPayments, previewPayment, createPaymentInQb, autoPost: { prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
 }

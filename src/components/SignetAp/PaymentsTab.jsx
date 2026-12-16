@@ -99,7 +99,7 @@ const stop = (e) => e.stopPropagation();
 
 function RunRow({ run, lines, deductions, qb, qbFrom, linked, open, onToggle, qbEnabled, paymentPost }) {
   const [showLines, setShowLines] = useState(false);
-  const covered = qb.status === "ok" && lines.every((l) => !l.posting_date || l.posting_date >= qbFrom);
+  const covered = !!qb.invoices && lines.every((l) => !l.posting_date || l.posting_date >= qbFrom);
   const why = qb.status === "ok" ? `The QuickBooks pull starts ${qbFrom}; this run has older invoices.`
     : qb.status === "off" ? "QuickBooks integration is off (Settings)." : qb.status === "loading" ? "Loading QuickBooks…"
       : qb.status === "error" ? `QuickBooks not reachable: ${qb.error}` : "QuickBooks not loaded.";

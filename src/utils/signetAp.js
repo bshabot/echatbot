@@ -217,8 +217,6 @@ export function appliedGap(netPaid, applied) {
 }
 
 // ── deductions ─────────────────────────────────────────────────────────────
-export const HISTORY_CUTOFF = "2026-02-01";
-
 export function classifyDeductionType(row) {
   const k = classifyRef(row.vendor_invoice).kind;
   return DEDUCTION_KINDS.has(k) ? k : "unknown";
@@ -229,10 +227,10 @@ const byAge = (a, b) => (a.posting_date || "").localeCompare(b.posting_date || "
 
 /**
  * Every CREDIT line → a deduction record, with RP repayments attached and re-charges flagged.
- * Output fields: the signet_deductions derived columns + initial_status/initial_done_reason
- * (what a brand-new row starts as) + repaid (RP line is PAID).
+ * Output fields: the signet_deductions derived columns + repaid (RP line is PAID, display only:
+ * only a person marks a chargeback Repaid).
  */
-export function deriveDeductions(rows, { historyCutoff = HISTORY_CUTOFF } = {}) {
+export function deriveDeductions(rows) {
   const credits = rows.filter((r) => r.type === "CREDIT").sort(byAge);
   const rps = rows.filter(isRepaymentRow).sort(byAge);
   const byRef = new Map();
@@ -278,8 +276,6 @@ export function deriveDeductions(rows, { historyCutoff = HISTORY_CUTOFF } = {}) 
       repayment_status: rp ? rp.status : null, charged_before_of: chargedBefore,
       linked_invoice: invs.length === 1 ? invs[0].vendor_invoice : null,
       repaid, posting_date: c.posting_date, sap_payment_no: c.sap_payment_no, credit_status: c.status,
-      initial_status: repaid ? "done" : "new",
-      initial_done_reason: repaid ? ((c.posting_date || "") < historyCutoff ? "history" : "repaid") : null,
     });
   }
   return out;
@@ -301,32 +297,25 @@ export function carryOverNote(notes, reference) {
 }
 
 /**
- * Decide what to write. NEVER touches status/note/follow_up_date/qb_txn_id of existing rows,
- * except the automatic move to Done when Signet pays the RP line.
+ * Decide what to write. NEVER touches status/done_reason/note/follow_up_date/qb_txn_id of existing rows.
  * existing: signet_deductions rows. notes: { note_key: {note} } for carry-over.
  */
 export function planDeductionWrites(derived, existing, { notes = {}, now = new Date().toISOString() } = {}) {
   const ex = new Map((existing || []).map((r) => [String(r.vim_invoice), r]));
-  const plan = { inserts: [], updates: [], repaid: [], logs: [] };
+  const plan = { inserts: [], updates: [], logs: [] };
   for (const d of derived) {
     const e = ex.get(d.vim_invoice);
     if (!e) {
       const note = carryOverNote(notes, d.reference);
       plan.inserts.push({
         vim_invoice: d.vim_invoice, ...Object.fromEntries(DED_DERIVED.map((f) => [f, d[f] ?? null])),
-        status: d.initial_status, done_reason: d.initial_done_reason, note: note || null, updated_at: now,
+        status: "new", done_reason: null, note: note || null, updated_at: now,
       });
       if (note) plan.logs.push({ vim_invoice: d.vim_invoice, who: "system", from_value: "", to_value: "note carried over", at: now });
       continue;
     }
     if (DED_DERIVED.some((f) => !same(e[f], d[f]))) {
       plan.updates.push({ vim_invoice: d.vim_invoice, ...Object.fromEntries(DED_DERIVED.map((f) => [f, d[f] ?? null])), updated_at: now });
-    }
-    // Only a New row closes itself when Signet pays the RP line. A Disputed row (including one disputed after it was
-    // closed) stays Disputed: the repayment is visible on the row, and a person decides. A Done row is already closed.
-    if (d.repaid && e.status === "new") {
-      plan.repaid.push({ vim_invoice: d.vim_invoice, status: "done", done_reason: "repaid", updated_at: now });
-      plan.logs.push({ vim_invoice: d.vim_invoice, who: "system", from_value: e.status, to_value: "done (repaid)", at: now });
     }
   }
   return plan;
