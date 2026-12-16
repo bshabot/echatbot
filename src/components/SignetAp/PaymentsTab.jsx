@@ -197,7 +197,7 @@ function ComingUp({ upcoming, today, deductions, rowsByVim }) {
   );
 }
 
-function Missing({ missing, qb }) {
+export function Missing({ missing, qb }) {
   const [all, setAll] = useState(false);
   const list = missing ? (all ? missing : missing.slice(0, 8)) : [];
   return (
@@ -217,7 +217,7 @@ function Missing({ missing, qb }) {
         </div>
       )}
       {missing && missing.length > 8 && <button onClick={() => setAll(!all)} className="min-h-[32px] self-start text-sm text-blue-600 underline">{all ? "Show fewer" : `Show all ${missing.length}`}</button>}
-      <span className="text-sm text-gray-600">Fills in from QuickBooks. Over 14 days turns red.</span>
+      <span className="text-sm text-gray-600">Fills in from QuickBooks. Over 13 days turns red.</span>
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { useSupabase } from "../SupaBaseProvider";
 import { sum } from "../../utils/signetAp";
 import { buildOverview, newSinceUpload, openPos } from "../../utils/signetOverview";
 import { fmtDowMd } from "../../utils/signetApView";
+import { Missing } from "./PaymentsTab";
 import { cardCls, money } from "./ui";
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -54,7 +55,8 @@ export default function OverviewTab({ rows, deductions, qb, upcoming, missing, i
         <span className="text-sm text-gray-600">Since last upload</span>
         <span className="text-lg font-semibold">{fresh.length ? `${plural(fresh.length, "new chargeback")}, ${money(sum(fresh, (d) => d.amount))}` : "No new chargebacks"}</span>
       </button>
-      <div className={`${cardCls} flex max-w-2xl flex-col gap-2.5`}>
+      <div className="grid gap-4 lg:grid-cols-2">
+      <div className={`${cardCls} flex flex-col gap-2.5`}>
         <h2 className="text-base font-semibold">Money coming in</h2>
         <div className="grid grid-cols-[1fr_160px] gap-y-2 text-sm">
           {lines.map(([label, amount, cls = ""]) => (
@@ -62,6 +64,8 @@ export default function OverviewTab({ rows, deductions, qb, upcoming, missing, i
           ))}
           {o.comingIn != null && <><span className="border-t pt-2 font-semibold">Total</span><span className="border-t pt-2 text-right font-semibold tabular-nums">{money(o.comingIn)}</span></>}
         </div>
+      </div>
+      <Missing missing={missing} qb={qb} />
       </div>
     </div>
   );
