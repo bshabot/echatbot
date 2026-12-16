@@ -12,7 +12,7 @@ function detailLine(r) {
   const po = r.po ? `PO ${r.po}` : "No PO";
   const adj = r.count === 1 && r.adjAmount != null ? ` · incl. ADJ ${money(r.adjAmount)} (${r.adjPaid ? "paid" : "coming"})` : "";
   if (r.type === "paid_short") return { text: r.count > 1 ? `${r.refText} · paid ${fmtMd(r.payDate)}` : `${po} · paid ${fmtMd(r.payDate)}${adj}` };
-  if (r.type === "missing") return { text: `${po} · ${r.days} days`, hot: r.days >= 14 };
+  if (r.type === "missing") return { text: `${po} · ${r.days} ${r.days === 1 ? "day" : "days"}`, hot: r.level === "red", warm: r.level === "yellow" };
   if (r.type === "amount_diff") return { text: `${po} · due ${fmtMd(r.due)}${adj}`, hot: !!r.qbBalanceGap };
   if (r.type === "past_due") return { text: `${po} · due ${fmtMd(r.due)} · ${r.days} days past`, hot: r.days >= 14 };
   return { text: `${r.refText}${r.due ? ` · due ${fmtMd(r.due)}` : ""}` };
@@ -43,7 +43,7 @@ function Row({ r, notes, onSave, sub }) {
     <div className={rowCls}>
       <div className={`${GRID} items-center py-2.5 text-sm`}>
         <span className="font-medium">{ISSUE_LABEL[r.type]}</span>
-        <span className="flex flex-col gap-0.5"><span>{title}</span><span className={`text-xs ${d.hot ? "font-semibold text-red-700" : MUTED}`}>{d.text}</span></span>
+        <span className="flex flex-col gap-0.5"><span>{title}</span><span className={`text-xs ${d.hot ? "font-semibold text-red-700" : d.warm ? "font-semibold text-amber-700" : MUTED}`}>{d.text}</span></span>
         <span className={MUTED} title="Signet posting date">{fmtMd(r.posted) || "-"}</span>
         <span className={`text-right tabular-nums ${r.type === "not_in_qb" ? MUTED : ""}`}>{r.type === "not_in_qb" ? "No match" : r.qbAmount != null ? money(r.qbAmount) : ""}</span>
         <span className={`text-right tabular-nums ${r.type === "missing" ? MUTED : ""}`}>{r.type === "missing" ? "Not there" : r.signetAmount != null ? money(r.signetAmount) : ""}</span>

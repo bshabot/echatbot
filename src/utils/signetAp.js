@@ -477,11 +477,13 @@ export function buildInvoiceIssues({ signet, qb, today, qbFrom = null, missingFr
     else issues.push({ key: issueKey("amount_diff", r.vendor_invoice), type: "amount_diff", paid: r.status === "PAID", direction: diff < 0 ? "less" : "more", ...base });
   }
   for (const m of buildMissingFromSignet({ qb, signet, today, linked, from: missingFrom })) {
-    if (m.days < MISSING_YELLOW) continue;
     issues.push({ key: issueKey("missing", m.num), type: "missing", ref: m.num, po: m.po, qbAmount: m.amount, date: m.date, days: m.days, level: m.level });
   }
   return issues;
 }
+
+/** "Signet doesn't have it" under 7 days is listed but not counted on the tab. */
+export const countsOnTab = (i) => !(i.type === "missing" && i.level === "ok");
 
 /** Split issues by their saved status (open / disputed / done). */
 export function splitIssues(issues, notes) {

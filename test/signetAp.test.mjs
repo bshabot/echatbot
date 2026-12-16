@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   TOL, classifyRef, derivePaymentRuns, buildRunView, appliedGap, deriveDeductions, planDeductionWrites, carryOverNote,
   groupByPo, diffSignetRows, parseSignetExport, normalizeSignetRow, expectedPayDate, buildUpcoming, expectedNextRuns,
-  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso, isRepaymentRow, isBillableInvoice, isAdjustmentRow, ISSUE_TOL,
+  buildMissingFromSignet, DATA_START, inDataWindow, splitByDataStart, applyDataStart, qbWindowStart, buildInvoiceIssues, splitIssues, linkedRefsFrom, qbInvoicesFrom, lastUpdated, planRunWrites, toIso, isRepaymentRow, isBillableInvoice, isAdjustmentRow, ISSUE_TOL, countsOnTab,
 } from "../src/utils/signetAp.js";
 
 // row factory (DB-shaped, as stored)
@@ -336,7 +336,9 @@ test("invoice issues: classification, thresholds, tolerance", () => {
   assert.deepEqual(t("paid_short"), ["A4"]);
   assert.deepEqual(t("past_due"), ["A6"]);
   assert.deepEqual(t("not_in_qb"), ["A8"]);
-  assert.deepEqual(t("missing"), ["M14", "M7"]);
+  assert.deepEqual(t("missing"), ["M14", "M6", "M7"]); // listed from day 0
+  assert.equal(issues.find((i) => i.ref === "M6").level, "ok");
+  assert.deepEqual(issues.filter((i) => i.type === "missing" && countsOnTab(i)).map((i) => i.ref).sort(), ["M14", "M7"]); // tab count: yellow and red only
   assert.equal(issues.find((i) => i.ref === "M14").level, "red");
   assert.equal(issues.find((i) => i.ref === "M7").level, "yellow");
   assert.equal(issues.find((i) => i.ref === "A3").direction, "less");
@@ -349,7 +351,7 @@ test("invoice issues: saved status keeps handled items out of Open; Mark matched
   const signet = [R({ vendor_invoice: "S1", amount: 77, status: "PAID" }), R({ vendor_invoice: "S2", amount: 90, status: "PAID" })];
   const qb = qbInvoicesFrom([Q("Q-S1", 77, "2026-11-20")]);
   let issues = buildInvoiceIssues({ signet, qb, today });
-  assert.deepEqual(issues.map((i) => i.key).sort(), ["issue:not_in_qb:S1", "issue:not_in_qb:S2"]);
+  assert.deepEqual(issues.map((i) => i.key).sort(), ["issue:missing:Q-S1", "issue:not_in_qb:S1", "issue:not_in_qb:S2"]); // Q-S1 is 3 days old: listed from day 0
   const notes = { "issue:not_in_qb:S1": { linked_ref: "Q-S1", issue_status: "done" }, "issue:not_in_qb:S2": { issue_status: "disputed" } };
   const linked = linkedRefsFrom(notes);
   assert.equal(linked.get("S1"), "Q-S1");

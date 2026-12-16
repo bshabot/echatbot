@@ -7,7 +7,7 @@ import IssuesTab, { issueRowCounts } from "../components/SignetAp/IssuesTab";
 import OverviewTab from "../components/SignetAp/OverviewTab";
 import CompareTab from "../components/SignetAp/CompareTab";
 import { AutoPostBar, AutoPostConfirm, AutoPostSummary } from "../components/SignetAp/AutoPost";
-import { qbWindowStart, buildInvoiceIssues, buildMissingFromSignet, buildUpcoming, derivePaymentRuns, lastUpdated, linkedRefsFrom, splitIssues } from "../utils/signetAp";
+import { qbWindowStart, buildInvoiceIssues, buildMissingFromSignet, buildUpcoming, derivePaymentRuns, lastUpdated, linkedRefsFrom, splitIssues, countsOnTab } from "../utils/signetAp";
 import { isInQb, updatedText } from "../utils/signetApView";
 
 // Signet Invoice Match (route /invoice-match): Payments | Chargebacks | Invoice issues, laid out to Brian's mockups.
@@ -31,7 +31,7 @@ export default function InvoiceMatch() {
   }, [rows, sa.runs]);
   const linked = useMemo(() => linkedRefsFrom(notes), [notes]);
   const issues = useMemo(() => buildInvoiceIssues({ signet: rows, qb: qb.invoices, today, qbFrom, missingFrom, linked, qbBalances, qbOther: qb.ecom || undefined }), [rows, qb.invoices, qb.ecom, today, qbFrom, missingFrom, linked, qbBalances]);
-  const openIssues = useMemo(() => issueRowCounts(issues, notes).open, [issues, notes]);
+  const openIssues = useMemo(() => issueRowCounts(issues.filter(countsOnTab), notes).open, [issues, notes]);
   const newGroups = useMemo(() => sa.deductions.filter((d) => d.status === "new" && !isInQb(d)).length, [sa.deductions]);
   const upcoming = useMemo(() => buildUpcoming(rows, { today }), [rows, today]);
   const missing = useMemo(() => (qb.invoices ? buildMissingFromSignet({ qb: qb.invoices, signet: rows, today, linked, from: missingFrom }) : null), [qb.invoices, rows, today, linked, missingFrom]);
