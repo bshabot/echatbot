@@ -3,6 +3,7 @@ import usePersistedState from "../../Hooks/usePersistedState";
 import { sum, DEDUCTION_LABEL } from "../../utils/signetAp";
 import { closedInfo, disputedSubtitle, filterDeductions, fmtMd, fmtMdy, forText, isInQb, isRepaid, lineItemRows, markDoneConfirm, pruneSelection, qbLineInfo, repaymentLine, repaymentsComing, repaymentsSubtitle, selectionState, toggleItems } from "../../utils/signetApView";
 import { repaymentEligibility } from "../../utils/signetQbPost";
+import { CONFIDENCE, REASONS, reasonOf, totalsByReason } from "../../utils/signetReason";
 import QbPostDialog from "./QbPostDialog";
 import QbMemoDialog from "./QbMemoDialog";
 import { Chip, MemoBox, SearchBox, SubTabs, btnDanger, btnOutline, btnPrimary, cardCls, headCls, money, rowCls } from "./ui";
@@ -65,7 +66,26 @@ function Flags({ items, dedByVim, rowsByVim }) {
   );
 }
 
-function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onMarkDone, onRepaid, onNote, qbEnabled, onAdd, onRepay, onEditMemo, selectable, selected, onToggle }) {
+const selectCls = "min-h-[28px] rounded-lg border border-gray-300 bg-white px-2 text-xs text-gray-900";
+
+// Reason (defaults from the reference until a person picks) and how sure the memo is.
+function ReasonRow({ items, onReason, onConfidence }) {
+  const same = (get) => (items.every((d) => get(d) === get(items[0])) ? get(items[0]) : "");
+  return (
+    <span className="mt-1 flex flex-wrap gap-1">
+      <select aria-label="Reason" className={selectCls} value={same(reasonOf)} onChange={(e) => e.target.value && onReason(items, e.target.value)}>
+        {!same(reasonOf) && <option value="">Mixed</option>}
+        {Object.entries(REASONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+      <select aria-label="How sure" className={selectCls} value={same((d) => d.memo_confidence || "")} onChange={(e) => onConfidence(items, e.target.value)}>
+        <option value="">How sure?</option>
+        {Object.entries(CONFIDENCE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+    </span>
+  );
+}
+
+function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onMarkDone, onRepaid, onReason, onConfidence, onNote, qbEnabled, onAdd, onRepay, onEditMemo, selectable, selected, onToggle }) {
   const [open, setOpen] = useState(false);
   const [det, setDet] = useState(null);
   const single = g.count === 1;
@@ -83,7 +103,7 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onMarkDone
           {qbLine && <span className="flex items-center gap-1 text-xs text-gray-600" title={qbLine.title}>{qbLine.text}{single && <button disabled={!qbEnabled} onClick={(e) => { stop(e); onEditMemo(g.items[0]); }} aria-label="Edit memo in QB" title="Edit memo in QB" className="px-1 text-sm leading-none disabled:opacity-40">&#9998;</button>}</span>}</span>
         <span className="text-right tabular-nums">{money(g.total)}</span>
         <span className="text-gray-600">{fmtMd(latest)}</span>
-        <span onClick={stop}><MemoBox value={memo} onSave={(v) => onNote(g.items, v)} /></span>
+        <span onClick={stop}><MemoBox value={memo} onSave={(v) => onNote(g.items, v)} /><ReasonRow items={g.items} onReason={onReason} onConfidence={onConfidence} /></span>
         <span className="flex min-w-0 flex-wrap items-center justify-end gap-2" onClick={stop}>
           {sub !== "repaid" && <button onClick={() => onRepaid(g.items)} className={btnOutline} title="Signet repaid it: move to Repaid">Repaid</button>}
           {sub === "repaid" ? <><Chip tone="green" title={closed.title}>{"✓ "}Repaid</Chip><button onClick={() => onUndispute(g.items)} className={btnOutline} title="Marked by mistake: the chargeback returns to open">Not repaid</button></> : sub === "done" ? <><Chip tone="green" title={closed.title}>{"✓ "}{closed.text}</Chip><button onClick={() => onDispute(g.items)} className={btnDanger} title="We are contesting this back to Signet. It moves to Disputed.">Dispute</button></> : (
@@ -115,7 +135,7 @@ function Group({ g, sub, rowsByVim, dedByVim, onDispute, onUndispute, onMarkDone
   );
 }
 
-export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUndispute, onNote, onMarkDone, onRepaid, qbEnabled = false, onQbPreview, onQbCreate, memoEdit }) {
+export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUndispute, onNote, onMarkDone, onRepaid, onReason, onConfidence, qbEnabled = false, onQbPreview, onQbCreate, memoEdit }) {
   const [sub, setSub] = usePersistedState("signetap.cb.sub", "new", (v) => SUBS.includes(v));
   const [q, setQ] = useState("");
   const [limit, setLimit] = useState(150);
@@ -164,6 +184,10 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
       {selectable && selected.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 rounded border border-gray-300 bg-gray-50 px-4 py-2 text-sm">
           <span className="font-semibold">{selected.length} selected</span>
+          <select aria-label="Set reason for selected" className={selectCls} value="" onChange={(e) => e.target.value && onReason(selected, e.target.value)}>
+            <option value="">Set reason…</option>
+            {Object.entries(REASONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
           {sub !== "repaid" && <button onClick={async () => { await onRepaid(selected); setSel(new Set()); }} className={btnOutline}>Repaid</button>}
           {sub === "repaid" && <button onClick={async () => { await onUndispute(selected); setSel(new Set()); }} className={btnOutline}>Not repaid</button>}
           {open && <button onClick={askMarkDone} className={btnOutline}>Mark done</button>}
@@ -182,10 +206,15 @@ export default function ChargebacksTab({ deductions, rowsByVim, onDispute, onUnd
           )}
         </div>
       )}
+      {listItems.length > 0 && (
+        <div className="-mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-600">
+          {totalsByReason(listItems).map((t) => <span key={t.reason}>{t.label}: <span className="font-semibold text-gray-900">{money(t.total)}</span> ({t.count})</span>)}
+        </div>
+      )}
       <div className="overflow-x-auto">
         <div className="min-w-[1150px]">
           <div className={`${gridOf(selectable)} ${headCls}`}>{selectable && <Check state={selectionState(selection, listItems)} onChange={() => onToggle(listItems)} label="Select all shown" />}<span>PO</span><span className="text-right">Amount</span><span>Posted</span><span>Memo</span><span /></div>
-          {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onUndispute={onUndispute} onMarkDone={onMarkDone} onRepaid={onRepaid} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} onEditMemo={setMemoDlg} />)}
+          {list.slice(0, limit).map((g) => <Group key={`${sub}:${g.items[0].vim_invoice}:${g.count}`} g={g} sub={sub} rowsByVim={rowsByVim} dedByVim={dedByVim} onDispute={onDispute} onUndispute={onUndispute} onMarkDone={onMarkDone} onRepaid={onRepaid} onReason={onReason} onConfidence={onConfidence} onNote={onNote} qbEnabled={qbEnabled} selectable={selectable} selected={selection} onToggle={onToggle} onAdd={addCm} onRepay={(d) => addSo(d, rowsByVim.get(d.repayment_vim_invoice) || null)} onEditMemo={setMemoDlg} />)}
           {!list.length && <div className="py-8 text-center text-gray-400">{filtered ? "No chargebacks match this search." : sub === "new" ? "Nothing waiting for QuickBooks." : sub === "unknown" ? "Nothing unknown." : "Nothing here."}</div>}
           {list.length > limit && <button onClick={() => setLimit(limit + 150)} className="mt-2 min-h-[32px] text-sm text-blue-600 underline">Show more ({list.length - limit} more rows)</button>}
         </div>

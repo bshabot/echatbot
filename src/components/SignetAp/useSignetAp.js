@@ -69,6 +69,11 @@ export default function useSignetAp() {
   }, [supabase, err]);
   useEffect(() => { load(); }, [load]);
 
+  // Payments and open balances go onto the saved copy separately from the invoices, so one failing never loses the other.
+  const saveQbPart = useCallback(async (patch) => {
+    const { error } = await supabase.from("signet_qb_snapshot").update(patch).eq("id", 1);
+    if (error) console.warn("Couldn't save the QuickBooks copy:", error.message);
+  }, [supabase]);
   // Payments already entered in QuickBooks (read-only GET /payments, same window). A failure here leaves payments = null,
   // which blocks "Approve and post" (we can't rule out a duplicate) but never breaks the invoice pull.
   const loadQbPayments = useCallback(async () => {
@@ -77,12 +82,13 @@ export default function useSignetAp() {
       const res = await fetchQbPayments({ settings, dateFrom: qbWindowStart(today, QB_DAYS), dateTo: today });
       if (res.skipped) return null;
       setQb((q) => ({ ...q, payments: res.rows, paymentsError: null }));
+      saveQbPart({ payments: res.rows });
       return res.rows;
     } catch (e) {
-      setQb((q) => ({ ...q, payments: null, paymentsError: e.message }));
+      setQb((q) => ({ ...q, paymentsError: e.message })); // the saved list stays on screen; posting re-checks QuickBooks itself
       return null;
     }
-  }, [settings]);
+  }, [settings, saveQbPart]);
   // Open balance in QuickBooks of each invoice an ADJ line tops up (read-only GET /invoices?ref_number=). A handful of lookups.
   const [qbBalances, setQbBalances] = useState(() => new Map());
   const adjKey = (data.rows || []).filter(isAdjustmentRow).map((r) => adjustmentOf(r.vendor_invoice).base).sort().join(",");
@@ -94,17 +100,18 @@ export default function useSignetAp() {
       for (const base of adjKey.split(",")) {
         try { const inv = await findInvoice(base); if (inv) m.set(base, { balance: Number(inv.balance), total: Number(inv.total) }); } catch { /* stays "looking up" */ }
       }
-      if (!dead) setQbBalances(m);
+      if (!dead && m.size) { setQbBalances(m); saveQbPart({ balances: [...m] }); }
     })();
     return () => { dead = true; };
-  }, [adjKey, qb.status]);
+  }, [adjKey, qb.status, saveQbPart]);
   // The last good pull is saved (one row), so the page opens from it and never goes blank when QB is unreachable.
   useEffect(() => {
     if (!supabase) return;
     (async () => {
       const { data: snap, error } = await supabase.from("signet_qb_snapshot").select("*").eq("id", 1).maybeSingle();
       if (error || !snap) return; // table not created yet, or nothing saved
-      setQb((q) => (q.pulledAt ? q : { ...q, invoices: snap.invoices, ecom: new Map((snap.ecom || []).map((x) => [x.num, x])), pulledAt: snap.pulled_at }));
+      setQb((q) => (q.pulledAt ? q : { ...q, invoices: snap.invoices, payments: q.payments || snap.payments || null, ecom: new Map((snap.ecom || []).map((x) => [x.num, x])), pulledAt: snap.pulled_at }));
+      if (snap.balances) setQbBalances((m) => (m.size ? m : new Map(snap.balances)));
     })();
   }, [supabase]);
   const saveQbSnapshot = useCallback(async (invoices, ecom, pulledAt) => {
@@ -114,7 +121,7 @@ export default function useSignetAp() {
     if (error) console.warn("Couldn't save the QuickBooks copy:", error.message);
   }, [supabase, who]);
   const fetchQb = useCallback(async () => {
-    if (!isQbEnabled(settings)) return setQb((q) => ({ ...q, status: "off", error: null, payments: null }));
+    if (!isQbEnabled(settings)) return setQb((q) => ({ ...q, status: "off", error: null }));
     setQb((q) => ({ ...q, status: "loading", error: null }));
     try {
       const today = localToday();
@@ -132,7 +139,7 @@ export default function useSignetAp() {
       await saveQbSnapshot(invoices, ecomList, pulledAt);
       await loadQbPayments();
     } catch (e) {
-      setQb((q) => ({ ...q, status: "error", error: e.message, payments: null })); // keep the saved invoices
+      setQb((q) => ({ ...q, status: "error", error: e.message })); // keep the saved invoices
       err(`QuickBooks: ${e.message} (needs the office network). Signet-only parts still work.`);
     }
   }, [settings, err, loadQbPayments, saveQbSnapshot]);
@@ -201,6 +208,8 @@ export default function useSignetAp() {
   const markDone = (items) => patchDeductions(items, { status: "done", done_reason: null }, (x) => ({ from_value: x.status, to_value: `done (marked done by hand${x.qb_cm_ref || x.qb_txn_id ? `, in QuickBooks ${x.qb_cm_ref || ""}`.trimEnd() : ", not in QuickBooks"})` }));
   // Repaid is a person's click only (an upload never sets it). done_reason "repaid" is what the Repaid tab lists.
   const markRepaid = (items) => patchDeductions(items, { status: "done", done_reason: "repaid" }, (x) => ({ from_value: x.status, to_value: "repaid (marked by hand)" }));
+  const setReason = (items, reason) => patchDeductions(items, { reason, reason_by: who, reason_at: new Date().toISOString() }, (x) => ({ from_value: `reason: ${x.reason || "default"}`, to_value: `reason: ${reason}` }));
+  const setConfidence = (items, value) => patchDeductions(items, { memo_confidence: value || null }, (x) => ({ from_value: `how sure: ${x.memo_confidence || "none"}`, to_value: `how sure: ${value || "none"}` }));
   const saveDeductionNote = (items, note) => patchDeductions(items, { note: note || null }, (x) => ({ from_value: `note: ${(x.note || "").slice(0, 300)}`, to_value: `note: ${note.slice(0, 300)}` }));
 
   // ── QuickBooks: credit memo per chargeback / invoice per repayment. DRY RUN unless the confirm click calls createInQb. ──
@@ -388,5 +397,5 @@ export default function useSignetAp() {
     return !error;
   };
 
-  return { ...data, qb, qbBalances, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, markRepaid, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, lookUpCreditMemos, loadQbPayments, previewPayment, createPaymentInQb, autoPost: { prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
+  return { ...data, qb, qbBalances, fetchQb, busy, upload, reload: load, disputeDeductions, undisputeDeductions, markDone, markRepaid, setReason, setConfidence, saveDeductionNote, saveNoteRow, setNoteStatus, who, qbEnabled, previewQb, createInQb, loadCmForMemo, previewMemoEdit, updateMemoInQb, lookUpCreditMemos, loadQbPayments, previewPayment, createPaymentInQb, autoPost: { prompt: autoPrompt, result: autoResult, busy: autoBusy, runNow: () => autoPostNow(), confirm: confirmAuto, skip: () => setAutoPrompt(null), dismiss: () => setAutoResult(null) } };
 }

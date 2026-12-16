@@ -2,18 +2,15 @@
 import { sum, r2 } from "./signetAp.js";
 import { isInQb } from "./signetApView.js";
 
-const poKey = (v) => String(v ?? "").trim();
-
-/** POs from the PLM with nothing billed yet: not in Signet data, not on a QuickBooks invoice, not marked shipped. */
-export function openPos(pos, { signet, qb }) {
-  const billed = new Set([...signet.filter((r) => r.type !== "CREDIT").map((r) => poKey(r.po_number)), ...(qb || []).map((q) => poKey(q.po))]);
-  const seen = new Set();
-  return (pos || []).filter((p) => {
-    const k = poKey(p.po_number);
-    if (!k || seen.has(k) || billed.has(k) || p.marked_shipped_at) return false;
-    seen.add(k);
-    return true;
-  });
+/** Open POs from the PO scrape (signet_pos_latest lines): any status but COMPLETE or CANCEL, order_qty x unit_cost. */
+export function openPos(lines) {
+  const m = new Map();
+  for (const l of lines || []) {
+    if (/complete|cancel/i.test(l.order_status || "")) continue;
+    const k = String(l.po_number ?? "").trim();
+    m.set(k, r2((m.get(k) || 0) + (Number(l.order_qty) || 0) * (Number(l.unit_cost) || 0)));
+  }
+  return [...m].map(([po_number, total_amount]) => ({ po_number, total_amount }));
 }
 
 /** Chargebacks whose Signet line first appeared in the latest upload (uploadedAt = max last_seen_at). */

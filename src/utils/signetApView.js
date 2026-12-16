@@ -3,6 +3,7 @@
 // the "Coming up" lines, and row grouping (chargebacks by PO + type, issues by payment run).
 // No React, no I/O (unit-tested in test/signetApView.test.mjs).
 
+import { REASONS, reasonOf } from "./signetReason.js";
 import { r2, sum, daysBetween, DATA_START, isRepaymentRow, DEDUCTION_LABEL } from "./signetAp.js";
 import { classifyRef } from "./signetRef.js";
 
@@ -136,7 +137,7 @@ export function lineItemRows(items, dateOf = () => "") {
 }
 
 // ── repayments coming: name the chargeback each one repays ──────────────────
-const TYPE_SHORT = { late: "late", qc: "QC", price_variance: "price variance", zales_late: "Zales late", allowance: "allowance", unknown: "other" };
+const TYPE_SHORT = { late: "late", qc: "QC", price_variance: "CB", zales_late: "Zales late", allowance: "allowance", unknown: "other" };
 const dedLabel = (d) => (d.po ? `PO ${d.po} ${TYPE_SHORT[d.type] || d.type}` : d.reference);
 
 /** Open repayments (RP line not PAID yet) with the original chargeback they repay. rowsByVim: Map(vim → signet row). */
@@ -187,7 +188,7 @@ export function repaymentLine(items, rowsByVim) {
 
 /** "PO 164707 late · QC 141750 / 149920": the Disputed card subtitle. */
 export function disputedSubtitle(items, max = 3) {
-  const SHORT = { late: "late", qc: "QC", price_variance: "price variance", zales_late: "Zales late", allowance: "allowance", unknown: "other" };
+  const SHORT = { late: "late", qc: "QC", price_variance: "CB", zales_late: "Zales late", allowance: "allowance", unknown: "other" };
   const by = new Map();
   for (const d of items) {
     if (!by.has(d.type)) by.set(d.type, new Set());
@@ -238,7 +239,8 @@ export function forText(d) {
   const cl = classifyRef(ref);
   const po = cl.po || d?.po_number || "", sku = cl.sku || d?.sku || "", line = cl.line || d?.line || "";
   const join = (parts) => parts.filter(Boolean).join(" ");
-  if (cl.kind === "price_variance") return "Price variance (cost on invoice differs from PO)";
+  if (d?.reason) return REASONS[d.reason] || d.reason;
+  if (cl.kind === "price_variance") return "Reason not known";
   if (cl.kind === "late") {
     const p = join([po && `PO ${po}`, sku && `SKU ${sku}`]);
     const m = cl.date ? cl.date.match(/^\d{4}-(\d{2})-(\d{2})$/) : null;
@@ -259,7 +261,7 @@ const moneyForms = (a) => {
 
 /** Case-insensitive search text for one chargeback: reference, PO, type label, SKU, memo, "For" text, QB numbers, amount. */
 export function searchText(d) {
-  return [d.reference, d.po_number, DEDUCTION_LABEL[d.type], d.type, d.sku, d.note, forText(d), d.qb_cm_ref, d.qb_repayment_ref, d.linked_invoice, ...moneyForms(d.amount)]
+  return [d.reference, d.po_number, DEDUCTION_LABEL[d.type], REASONS[reasonOf(d)], d.type, d.sku, d.note, forText(d), d.qb_cm_ref, d.qb_repayment_ref, d.linked_invoice, ...moneyForms(d.amount)]
     .filter((x) => x != null && x !== "").join(" ").toLowerCase();
 }
 

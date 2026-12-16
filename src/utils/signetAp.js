@@ -115,7 +115,7 @@ export const isAdjustmentRow = (row) => row.type !== "CREDIT" && !!adjustmentOf(
 export const isBillableInvoice = (row) => row.type !== "CREDIT" && !isDropship(row) && !isRepaymentRow(row) && !isAdjustmentRow(row);
 
 export const DEDUCTION_LABEL = {
-  price_variance: "Price variance", late: "Late delivery", qc: "Quality", zales_late: "Zales late delivery",
+  price_variance: "CB chargeback", late: "Late delivery", qc: "Quality", zales_late: "Zales late delivery",
   allowance: "PAC allowance", unknown: "Freight / other",
 };
 

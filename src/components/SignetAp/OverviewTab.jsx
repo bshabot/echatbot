@@ -25,12 +25,19 @@ export default function OverviewTab({ rows, deductions, qb, upcoming, missing, i
   useEffect(() => {
     let dead = false;
     (async () => {
-      const { data, error } = await supabase.from("running_line_purchase_orders").select("po_number, total_amount, due_date, marked_shipped_at").order("due_date").limit(1000);
-      if (!dead) setPos({ rows: error ? null : data, error: error?.message || null });
+      const all = [];
+      let error = null;
+      for (let off = 0; !error; off += 1000) {
+        const res = await supabase.from("signet_pos_latest").select("po_number, sku, order_qty, unit_cost, order_status").order("po_number").order("sku").range(off, off + 999);
+        error = res.error;
+        all.push(...(res.data || []));
+        if ((res.data || []).length < 1000) break;
+      }
+      if (!dead) setPos({ rows: error ? null : all, error: error?.message || null });
     })();
     return () => { dead = true; };
   }, [supabase]);
-  const open = useMemo(() => (pos.rows && qb.invoices ? openPos(pos.rows, { signet: rows, qb: qb.invoices }) : null), [pos.rows, rows, qb.invoices]);
+  const open = useMemo(() => (pos.rows ? openPos(pos.rows) : null), [pos.rows]);
   const o = useMemo(() => buildOverview({ upcoming, missing, issues, deductions, pos: open }), [upcoming, missing, issues, deductions, open]);
   const fresh = useMemo(() => newSinceUpload(deductions, new Map(rows.map((r) => [r.vim_invoice, r])), uploadedAt), [deductions, rows, uploadedAt]);
   const needQb = "Load QuickBooks";
@@ -40,7 +47,7 @@ export default function OverviewTab({ rows, deductions, qb, upcoming, missing, i
     ...(o.noDate.count ? [[`No due date · ${plural(o.noDate.count, "line")}`, o.noDate.total]] : []),
     ...(o.notTaken ? [["Chargebacks not taken yet", -o.notTaken, "text-gray-600"]] : []),
     ...(o.notProcessed ? [[`Not processed by Signet yet · ${plural(o.notProcessed.count, "invoice")}`, o.notProcessed.total]] : []),
-    ...(o.open ? [[`Open POs, not billed · ${o.open.count}`, o.open.total]] : []),
+    ...(o.open ? [[`Open POs · ${o.open.count}`, o.open.total]] : []),
   ];
 
   return (

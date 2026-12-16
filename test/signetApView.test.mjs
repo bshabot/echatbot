@@ -204,7 +204,7 @@ test("hidden repayments: page-level count/amount across runs; plural wording", (
 
 // ── Chargebacks: For text, search, selection ──
 test("forText: plain words per type, only data that is in the reference", () => {
-  assert.equal(forText({ reference: "CB01520871", type: "price_variance", po_number: "156490" }), "Price variance (cost on invoice differs from PO)");
+  assert.equal(forText({ reference: "CB01520871", type: "price_variance", po_number: "156490" }), "Reason not known");
   assert.equal(forText({ reference: "LP156489SKU20610440250817", type: "late" }), "Late delivery, PO 156489 SKU 20610440 (due 8/17)");
   assert.equal(forText({ reference: "LP156489SKU20610440", type: "late" }), "Late delivery, PO 156489 SKU 20610440");
   assert.equal(forText({ reference: "QC156490/3SKU555", type: "qc" }), "Quality: PO 156490 line 3 SKU 555");
@@ -219,7 +219,7 @@ test("forText: plain words per type, only data that is in the reference", () => 
 const D = (o) => ({ vim_invoice: "1", type: "price_variance", reference: "CB01520871", po_number: "156490", amount: 1072.26, note: "checking with buyer", ...o });
 test("search: case-insensitive over reference, PO, type, SKU, memo, For, QB number, amount", () => {
   const d = D({ qb_cm_ref: "CB01520871" });
-  for (const q of ["cb01520871", "CB0152", "156490", "price variance", "buyer", "cost on invoice", "1072", "1072.26", "$1,072.26", "1,072", "156490 buyer"]) assert.equal(matchesSearch(d, q), true, q);
+  for (const q of ["cb01520871", "CB0152", "156490", "not known", "buyer", "reason not", "1072", "1072.26", "$1,072.26", "1,072", "156490 buyer"]) assert.equal(matchesSearch(d, q), true, q);
   for (const q of ["999999", "zales", "1073"]) assert.equal(matchesSearch(d, q), false, q);
   const lp = D({ type: "late", reference: "LP156489SKU20610440", po_number: "156489", sku: "20610440", amount: 10 });
   assert.equal(matchesSearch(lp, "20610440"), true);

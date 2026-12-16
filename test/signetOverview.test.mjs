@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildOverview, newSinceUpload, openPos } from "../src/utils/signetOverview.js";
 
-test("openPos: drops billed, shipped and duplicate POs", () => {
-  const pos = [{ po_number: "1" }, { po_number: "2" }, { po_number: "3" }, { po_number: "4", marked_shipped_at: "2026-01-01" }, { po_number: "3" }];
-  const open = openPos(pos, { signet: [{ po_number: "1", type: "INVOICE" }], qb: [{ po: "2" }] });
-  assert.deepEqual(open.map((p) => p.po_number), ["3"]);
+test("openPos: totals open lines by PO and skips complete or cancelled", () => {
+  const line = (po_number, order_status, order_qty = 2, unit_cost = 5) => ({ po_number, order_status, order_qty, unit_cost });
+  const open = openPos([line("1", "ACKNOWLEDGED"), line("1", "ACKNOWLEDGED", 1), line("2", "COMPLETE"), line("3", "CANCELLED")]);
+  assert.deepEqual(open, [{ po_number: "1", total_amount: 15 }]);
 });
 
 test("newSinceUpload: only lines first seen in the latest upload", () => {
