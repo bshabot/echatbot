@@ -4,20 +4,21 @@ import useSignetAp, { QB_DAYS, QB_PULL_DAYS, localToday } from "../components/Si
 import PaymentsTab from "../components/SignetAp/PaymentsTab";
 import ChargebacksTab from "../components/SignetAp/ChargebacksTab";
 import IssuesTab, { issueRowCounts } from "../components/SignetAp/IssuesTab";
+import OverviewTab from "../components/SignetAp/OverviewTab";
 import CompareTab from "../components/SignetAp/CompareTab";
 import { AutoPostBar, AutoPostConfirm, AutoPostSummary } from "../components/SignetAp/AutoPost";
-import { qbWindowStart, buildInvoiceIssues, buildMissingFromSignet, buildUpcoming, derivePaymentRuns, lastUpdated, linkedRefsFrom } from "../utils/signetAp";
+import { qbWindowStart, buildInvoiceIssues, buildMissingFromSignet, buildUpcoming, derivePaymentRuns, lastUpdated, linkedRefsFrom, splitIssues } from "../utils/signetAp";
 import { isInQb, updatedText } from "../utils/signetApView";
 
 // Signet Invoice Match (route /invoice-match): Payments | Chargebacks | Invoice issues, laid out to Brian's mockups.
 // Logic: utils/signetAp.js + utils/signetApView.js (pure, tested). Data + writes: components/SignetAp/useSignetAp.js.
 // Nothing here writes to QuickBooks: "Post to QB" / "Add to QB" are switched off in this build.
 // The old comparison report is still available behind the "Compare report" link.
-const TABS = ["payments", "chargebacks", "issues"];
+const TABS = ["overview", "payments", "chargebacks", "issues"];
 
 export default function InvoiceMatch() {
   const sa = useSignetAp();
-  const [tab, setTab] = usePersistedState("signetap.tab", "payments", (v) => TABS.includes(v));
+  const [tab, setTab] = usePersistedState("signetap.tab2", "overview", (v) => TABS.includes(v));
   const [compare, setCompare] = useState(false);
   const today = localToday();
   const qbFrom = qbWindowStart(today, QB_PULL_DAYS);
@@ -37,11 +38,15 @@ export default function InvoiceMatch() {
   const rowsByVim = useMemo(() => new Map(rows.map((r) => [r.vim_invoice, r])), [rows]);
   const upd = useMemo(() => lastUpdated(rows), [rows]);
 
+  const goTo = (id, cbSub) => {
+    if (cbSub) localStorage.setItem("plm.signetap.cb.sub", JSON.stringify(cbSub)); // the Chargebacks tab reads it when it opens
+    setTab(id);
+  };
   const onFile = (e) => {
     const f = e.target.files?.[0];
     if (f) sa.upload(f).finally(() => { e.target.value = ""; });
   };
-  const tabs = [["payments", "Payments"], ["chargebacks", `Chargebacks · ${newGroups}`], ["issues", `Invoice issues · ${openIssues}`]];
+  const tabs = [["overview", "Overview"], ["payments", "Payments"], ["chargebacks", `Chargebacks · ${newGroups}`], ["issues", `Invoice issues · ${openIssues}`]];
   const link = "min-h-[32px] px-2 text-sm text-gray-600 underline hover:text-gray-900 disabled:opacity-50";
 
   return (
@@ -82,6 +87,7 @@ export default function InvoiceMatch() {
           {sa.loaded && !rows.length && <div className="rounded-lg border border-gray-200 bg-white p-6 text-center text-gray-500 shadow-sm">No Signet data saved yet. Use &quot;Upload export&quot; (top right) with the Signet .xlsx.</div>}
           {sa.loaded && rows.length > 0 && (
             <>
+              {tab === "overview" && <OverviewTab rows={rows} deductions={sa.deductions} qb={qb} upcoming={upcoming} missing={missing} issues={splitIssues(issues, notes).open} uploadedAt={upd.at} goTo={goTo} />}
               {tab === "payments" && <PaymentsTab rows={rows} runs={runs} deductions={sa.deductions} qb={qb} qbFrom={qbFrom} linked={linked} upcoming={upcoming} missing={missing} today={today} qbEnabled={sa.qbEnabled} paymentPost={{ loadPayments: sa.loadQbPayments, lookUp: sa.lookUpCreditMemos, preview: sa.previewPayment, create: sa.createPaymentInQb }} />}
               {tab === "chargebacks" && <ChargebacksTab deductions={sa.deductions} rowsByVim={rowsByVim} onDispute={sa.disputeDeductions} onUndispute={sa.undisputeDeductions} onNote={sa.saveDeductionNote} onMarkDone={sa.markDone} onRepaid={sa.markRepaid} qbEnabled={sa.qbEnabled} onQbPreview={sa.previewQb} onQbCreate={sa.createInQb} memoEdit={{ load: sa.loadCmForMemo, preview: sa.previewMemoEdit, update: sa.updateMemoInQb }} />}
               {tab === "issues" && <IssuesTab issues={issues} notes={notes} qb={qb} onSave={sa.saveNoteRow} />}
