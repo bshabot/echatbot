@@ -7,6 +7,7 @@ import { parseShippingEmail, SERVICES } from "../../utils/shippingRules";
 // ups-ship upgrades zales_customer labels to the active rule's service (US only).
 
 const svcName = (country, c) => (c ? `${SERVICES[country]?.[c] || c} (${c})` : "—");
+const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
 export default function ShippingRulesCard() {
   const { supabase } = useSupabase();
