@@ -881,8 +881,8 @@ export default function OrderStream() {
                     {r.po_number}
                   </button>
                   <div className="text-xs font-normal text-gray-400">order {r.order_id}</div>
-                  <button onClick={() => printSlip(r)} className="mt-0.5 flex items-center gap-1 text-xs font-normal text-blue-600 hover:underline" title={`Print the Signet packing slip for PO ${r.po_number}`}>
-                    <FileText size={12} /> Print packing slip
+                  <button onClick={() => (r.tracking ? reprint(r) : printSlip(r))} className="mt-0.5 flex items-center gap-1 text-xs font-normal text-blue-600 hover:underline" title={r.tracking ? `Print the UPS label + Signet packing slip for PO ${r.po_number}` : `Print the Signet packing slip for PO ${r.po_number} (no label yet)`}>
+                    <FileText size={12} /> {r.tracking ? "Print label + packing slip" : "Print packing slip"}
                   </button>
                   {r.printed_at && (
                     <div className="mt-0.5 inline-block rounded bg-gray-200 px-1.5 text-xs font-normal text-gray-700" title="Packet already printed. Use Reprint to print again.">

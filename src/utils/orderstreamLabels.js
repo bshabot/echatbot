@@ -236,15 +236,18 @@ export async function createOrderLabels(supabase, plan, { test = true, service =
         pkg = res.packages[0];
         if (!test) created.push(pkg.tracking);
         // Record the label on the jobs right away, so a later check that throws cannot lose it.
-        const mismatch = res.service && res.service !== want
-          ? `UPS returned service ${res.service}, order asked for ${want}. Void tracking ${pkg.tracking} before retrying.`
+        // A holiday shipping rule (Settings > Holiday shipping) may upgrade the service server side; that is expected, never a downgrade.
+        const got = res.service || want;
+        const ruleUpgrade = !!res.shippingRuleId && (SVC_RANK[got] || 0) > (SVC_RANK[want] || 0);
+        const mismatch = got !== want && !ruleUpgrade
+          ? `UPS returned service ${got}, order asked for ${want}. Void tracking ${pkg.tracking} before retrying.`
           : !test && !!res.signature !== !!box.signature
             ? `Signature setting on the label does not match the order (tracking ${pkg.tracking}). Void it before retrying.`
             : null;
         if (!test) {
           const patch = mismatch
             ? { status: "error", prev_status: "new", tracking: pkg.tracking, error: `label: ${mismatch}` }
-            : { status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(want), error: null };
+            : { status: "labeled", tracking: pkg.tracking, ship_method: osShipMethod(got), error: null };
           for (const j of box.jobs) {
             const { data: upd, error } = await supabase
               .from("dropship_jobs")
