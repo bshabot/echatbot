@@ -182,7 +182,26 @@ async function requireUser(req: Request) {
 }
 
 // ── v12: zales_customer input rules (spec: never default, never trust the caller) ──
-const CUSTOMER_SERVICES = ["03", "13", "01"];
+const CUSTOMER_SERVICES = ["03", "02", "13", "01"];
+const SVC_RANK: Record<string, number> = { "03": 1, "02": 2, "13": 3, "01": 4 };
+
+// v13: holiday shipping rules (public.shipping_rules, set from PLM Settings). Upgrade-only, US, skips PO boxes.
+async function applyShippingRule(body: any) {
+  const c = body.customerShipTo || {};
+  const addr = `${c.address1 ?? ""} ${c.address2 ?? ""}`;
+  if (/\bp\.?\s*o\.?\s*box\b|\bpost\s+office\s+box\b/i.test(addr)) return null;
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const { data, error } = await supa.from("shipping_rules").select("id, service")
+    .eq("active", true).eq("country", "US").lte("start_date", today).gte("end_date", today);
+  if (error) throw new Error("shipping rules lookup failed: " + error.message);
+  const best = (data || []).filter((r: any) => SVC_RANK[r.service]).sort((a: any, b: any) => SVC_RANK[b.service] - SVC_RANK[a.service])[0];
+  const asked = String(body.service || "03");
+  if (best && SVC_RANK[best.service] > (SVC_RANK[asked] || 0)) {
+    body.service = best.service; // signature flag is untouched, so Signature Required carries over
+    return best.id;
+  }
+  return null;
+}
 const PO_RE = /^[A-Za-z0-9-]{3,20}$/;
 
 function poListOf(box: any): string[] {
@@ -195,7 +214,7 @@ function poListOf(box: any): string[] {
 function validateZalesCustomer(body: any) {
   const service = String(body.service || "03");
   if (!CUSTOMER_SERVICES.includes(service)) {
-    throw new Error(`service ${service} is not allowed for zales_customer (use 03 Ground, 13 Next Day Air Saver or 01 Next Day Air)`);
+    throw new Error(`service ${service} is not allowed for zales_customer (use 03 Ground, 02 2nd Day Air, 13 Next Day Air Saver or 01 Next Day Air)`);
   }
   // Default is no signature on residential. The only allowed override is signature:true, which the PLM sends when the
   // Signet order itself says "Signature Required" (regular signature, DCISType 2; adult signature stays disallowed).
@@ -296,6 +315,7 @@ async function createShipment(body: any) {
   const preset = PRESETS[presetName];
   if (!preset) throw new Error("unknown shipToPreset");
   if (presetName === "zales_customer") {
+    body.shippingRuleId = await applyShippingRule(body); // v13: holiday upgrade before validation
     validateZalesCustomer(body); // v12: throws before anything reaches UPS
     if (!test) await assertNoLiveLabel(body.boxes);
   }
@@ -468,7 +488,7 @@ async function createShipment(body: any) {
     }
   }
 
-  return { test, shipmentId, service, signature: !noSignature, packages, charges: res.ShipmentCharges ?? null };
+  return { test, shipmentId, service, signature: !noSignature, packages, charges: res.ShipmentCharges ?? null, shippingRuleId: body.shippingRuleId ?? null };
 }
 
 async function voidShipment(body: any) {

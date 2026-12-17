@@ -28,6 +28,7 @@ import Loading from "../components/Loading";
 import SyncLogsCard from "../components/Settings/SyncLogsCard";
 import AuditLogCard from "../components/Settings/AuditLogCard";
 import OrderStreamActivityCard from "../components/Settings/OrderStreamActivityCard";
+import ShippingRulesCard from "../components/Settings/ShippingRulesCard";
 import SspTemplatesCard from "../components/Settings/SspTemplatesCard";
 import VendorPortalCard from "../components/Settings/VendorPortalCard";
 import StaffAccessCard from "../components/Settings/StaffAccessCard";
@@ -98,7 +99,7 @@ const INTEGRATION_SECTIONS = new Set(["qbIntegration", "sspIntegration"]);
 // Kept in sync with the TABS ids further down — used to validate/read the
 // ?tab= URL param so a refresh (or a shared link) lands back on the same
 // tab instead of always resetting to Overview.
-const SETTINGS_TAB_IDS = ["overview", "options", "quickbooks", "ssp", "logs", "audit", "orderstream", "vendorportal", "staffaccess", "printer"];
+const SETTINGS_TAB_IDS = ["overview", "options", "quickbooks", "ssp", "logs", "audit", "orderstream", "shipping", "vendorportal", "staffaccess", "printer"];
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -1007,6 +1008,7 @@ export default function Settings() {
     { id: "logs", group: "Monitor", label: "Sync logs", short: "Logs", icon: ScrollText },
     { id: "audit", group: "Monitor", label: "Audit log", short: "Audit", icon: History },
     { id: "orderstream", group: "Monitor", label: "OrderStream activity", short: "OrderStream", icon: Activity },
+    { id: "shipping", group: "Integrations", label: "Holiday shipping", short: "Shipping", icon: Activity },
     { id: "vendorportal", group: "Catalog", label: "Vendor portal", short: "Vendors", icon: Users },
     { id: "staffaccess", group: "Admin", label: "Staff access", short: "Access", icon: Users },
     { id: "printer", group: "Devices", label: "Printer", short: "Printer", icon: Printer },
@@ -1727,6 +1729,7 @@ export default function Settings() {
       {tab === "logs" && <SyncLogsCard />}
       {tab === "audit" && <AuditLogCard />}
       {tab === "orderstream" && <OrderStreamActivityCard />}
+      {tab === "shipping" && <ShippingRulesCard />}
 
       {/* ---------------- vendor portal ---------------- */}
       {tab === "vendorportal" && <VendorPortalCard />}
